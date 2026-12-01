@@ -1,0 +1,19 @@
+# build output (attach the .exe to a GitHub Release instead of committing it)
+dist/
+*.exe
+
+# local data: never commit settings, exports, logs or footage
+settings.json
+*.csv
+*.mp4
+*.bvr
+*.jpg
+Camera Exports/
+.vsl/
+
+# editor / OS / tooling
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.claude/
