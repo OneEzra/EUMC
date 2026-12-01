@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -24,6 +25,40 @@ type Settings struct {
 	BlueIrisPass  string `json:"blueIrisPass,omitempty"`
 	ExportRoot    string `json:"exportRoot"`
 	RetentionDays int    `json:"retentionDays"`
+	// Extra time kept around a motion alert when someone taps it to capture a moment.
+	PadBeforeSec int `json:"padBeforeSec"`
+	PadAfterSec  int `json:"padAfterSec"`
+}
+
+// customLabel returns a moment's label if someone typed one, or "" for no label. Older
+// versions stored made-up labels ("Moment 3", "Moment D", "Motion at 12:41:20 PM"); those
+// count as no label, since moments are now shown by number with their times.
+func customLabel(l string) string {
+	l = strings.TrimSpace(l)
+	if defaultLabelRe.MatchString(l) {
+		return ""
+	}
+	return l
+}
+
+var defaultLabelRe = regexp.MustCompile(`^(Moment \w+|Motion at \d{1,2}:\d{2}(:\d{2})? ?[AP]M)$`)
+
+// Defaults for the motion-alert padding: a little before the motion starts, more after it stops.
+const defaultPadBefore, defaultPadAfter = 5, 10
+
+func (s *Settings) fillDefaults() {
+	if s.RetentionDays <= 0 {
+		s.RetentionDays = 90
+	}
+	if s.ExportRoot == "" {
+		s.ExportRoot = defaultExportRoot()
+	}
+	if s.PadBeforeSec <= 0 || s.PadBeforeSec > 60 {
+		s.PadBeforeSec = defaultPadBefore
+	}
+	if s.PadAfterSec <= 0 || s.PadAfterSec > 120 {
+		s.PadAfterSec = defaultPadAfter
+	}
 }
 
 func configDir() string {
@@ -49,12 +84,7 @@ func loadSettings() Settings {
 	if b, err := os.ReadFile(filepath.Join(configDir(), "settings.json")); err == nil {
 		_ = json.Unmarshal(b, &s)
 	}
-	if s.RetentionDays <= 0 {
-		s.RetentionDays = 90
-	}
-	if s.ExportRoot == "" {
-		s.ExportRoot = defaultExportRoot()
-	}
+	s.fillDefaults()
 	return s
 }
 

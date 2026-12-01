@@ -125,6 +125,7 @@ func (a *App) hStatus(w http.ResponseWriter, r *http.Request) {
 	res := map[string]any{
 		"version": version, "mode": a.source.Mode(), "os": runtime.GOOS,
 		"exportRoot": s.ExportRoot, "retentionDays": s.RetentionDays,
+		"padBeforeSec": s.PadBeforeSec, "padAfterSec": s.PadAfterSec,
 		"cleanupTask": cleanupTaskInstalled(),
 	}
 	clockMu.Lock()
@@ -334,9 +335,6 @@ func (a *App) hAddMoment(w http.ResponseWriter, r *http.Request) {
 	m.ID, m.Exported, m.Files = newID(), false, nil
 	m.Label = strings.TrimSpace(m.Label)
 	in, err := a.store.Update(r.PathValue("id"), func(in *Incident) error {
-		if m.Label == "" {
-			m.Label = fmt.Sprintf("Moment %d", len(in.Moments)+1)
-		}
 		in.Moments = append(in.Moments, m)
 		return nil
 	})
@@ -344,7 +342,7 @@ func (a *App) hAddMoment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.store.Log("moment_added", &in, fmt.Sprintf("%s: %s–%s, %d camera(s)", m.Label,
+	a.store.Log("moment_added", &in, fmt.Sprintf("Moment %d%s: %s–%s, %d camera(s)", len(in.Moments), labelSuffix(m.Label),
 		time.UnixMilli(m.Start).Format("15:04:05"), time.UnixMilli(m.End).Format("15:04:05"), len(m.Cameras)))
 	writeJSON(w, in)
 }
@@ -515,13 +513,8 @@ func (a *App) hSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if s.Mode != "blueiris" {
 		s.Mode = "demo"
 	}
-	if s.RetentionDays <= 0 {
-		s.RetentionDays = 90
-	}
 	s.ExportRoot = strings.TrimSpace(s.ExportRoot)
-	if s.ExportRoot == "" {
-		s.ExportRoot = defaultExportRoot()
-	}
+	s.fillDefaults()
 	st := a.store
 	if s.ExportRoot != old.ExportRoot {
 		var err error
@@ -562,4 +555,12 @@ func (a *App) hTestSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"cameras": len(cams)})
+}
+
+// labelSuffix is " (label)" for a typed label, or "" for none.
+func labelSuffix(l string) string {
+	if l = customLabel(l); l != "" {
+		return " (" + l + ")"
+	}
+	return ""
 }

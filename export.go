@@ -102,13 +102,16 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string) (exportResu
 		if m.Exported {
 			continue
 		}
-		label := safeName(m.Label, 50)
+		name := fmt.Sprintf("Moment %d", mi+1)
+		if l := customLabel(m.Label); l != "" {
+			name += " " + safeName(l, 50)
+		}
 		for _, cam := range m.Cameras {
 			from, to := time.UnixMilli(m.Start), time.UnixMilli(m.End)
-			base := fmt.Sprintf("%d %s - %s %s", mi+1, label, safeName(cams[cam], 40), from.Format("15-04-05"))
+			base := fmt.Sprintf("%s - %s %s", name, safeName(cams[cam], 40), from.Format("15-04-05"))
 			paths, err := a.source.Export(ctx, cam, from, to, filepath.Join(folder, base))
 			if err != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("%s, %s: %v", m.Label, cams[cam], err))
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s, %s: %v", name, cams[cam], err))
 				continue
 			}
 			for _, p := range strings.Split(paths, "\n") {

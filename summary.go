@@ -124,12 +124,12 @@ func (a *App) writeSummary(ctx context.Context, in *Incident) error {
 	// lanes: one per camera used, in first-appearance order
 	laneIdx := map[string]int{}
 	for i, m := range moments {
-		key := string(rune('A' + i%26))
+		key := fmt.Sprint(i + 1)
 		var files []string
 		for _, f := range m.Files {
 			files = append(files, filepath.ToSlash(f))
 		}
-		sm := sumMoment{Key: key, Label: m.Label, Range: hhmmss(m.Start) + " – " + hhmmss(m.End),
+		sm := sumMoment{Key: key, Label: customLabel(m.Label), Range: hhmmss(m.Start) + " – " + hhmmss(m.End),
 			Duration: fmtDur(time.Duration(m.End-m.Start) * time.Millisecond), Files: files}
 		for _, cam := range m.Cameras {
 			sm.Cameras = append(sm.Cameras, cams[cam])
@@ -155,7 +155,7 @@ func (a *App) writeSummary(ctx context.Context, in *Incident) error {
 				href = ""
 			}
 			d.Lanes[li].Bars = append(d.Lanes[li].Bars, sumBar{
-				Left: pos(m.Start), Width: max(pos(m.End)-pos(m.Start), 1.5), Key: key, Label: m.Label, Range: sm.Range, Href: href,
+				Left: pos(m.Start), Width: max(pos(m.End)-pos(m.Start), 1.5), Key: key, Label: sm.Label, Range: sm.Range, Href: href,
 			})
 		}
 		d.Moments = append(d.Moments, sm)
@@ -247,7 +247,7 @@ small{color:var(--muted)}ul{margin:4px 0;padding-left:18px}
 <div class="lane"><div class="ln">Notes</div><div class="notes">{{range .Notes}}<div class="dot" style="left:{{pct .Left}}" data-i="{{.Time}}{{if .Camera}} · {{.Camera}}{{end}} — {{.Text}}"></div>{{end}}</div></div>
 {{$gaps := .Gaps}}{{range .Lanes}}<div class="lane"><div class="ln" title="{{.Name}}">{{.Name}}</div><div class="track">
 {{range $gaps}}<div class="gap" style="left:{{pct .Left}};width:{{pct .Width}}" data-i="{{.Text}}"></div>{{end}}
-{{range .Bars}}<a class="bar" style="left:{{pct .Left}};width:{{pct .Width}}" {{if .Href}}href="{{.Href}}"{{end}} data-i="{{.Key}} · {{.Label}} · {{.Range}}{{if .Href}} · click to open the clip{{end}}">{{.Key}}</a>{{end}}
+{{range .Bars}}<a class="bar" style="left:{{pct .Left}};width:{{pct .Width}}" {{if .Href}}href="{{.Href}}"{{end}} data-i="Moment {{.Key}}{{if .Label}} · {{.Label}}{{end}} · {{.Range}}{{if .Href}} · click to open the clip{{end}}">{{.Key}}</a>{{end}}
 </div></div>{{end}}
 <div class="lane"><div></div><div class="ax">{{range .Ticks}}<span style="left:{{pct .Left}}">{{.Label}}</span>{{end}}</div></div>
 <div id="info">Hover a bar, gap or dot for details.</div>
@@ -255,7 +255,7 @@ small{color:var(--muted)}ul{margin:4px 0;padding-left:18px}
 
 <h2>Moments</h2>
 <table><tr><th></th><th>Moment</th><th>Time</th><th>Cameras</th><th>Files</th></tr>
-{{range .Moments}}<tr><td><b>{{.Key}}</b></td><td>{{.Label}}</td><td>{{.Range}}<br><small>{{.Duration}}</small></td><td>{{range .Cameras}}{{.}}<br>{{end}}</td>
+{{range .Moments}}<tr><td><b>{{.Key}}</b></td><td>{{if .Label}}{{.Label}}{{else}}<small>—</small>{{end}}</td><td>{{.Range}}<br><small>{{.Duration}}</small></td><td>{{range .Cameras}}{{.}}<br>{{end}}</td>
 <td>{{range .Files}}<a href="{{.}}">{{.}}</a><br>{{end}}{{if .Clips}}<small>Original Blue Iris recordings:</small><ul>{{range .Clips}}<li><small>{{.}}</small></li>{{end}}</ul>{{end}}</td></tr>{{end}}
 </table>
 {{if .Gaps}}<p><small>{{range .Gaps}}{{.Text}}. {{end}}The gaps are still in Blue Iris until they age out.</small></p>{{end}}
