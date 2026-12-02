@@ -31,6 +31,9 @@ type App struct {
 	camMu    sync.Mutex
 	camCache map[string]string
 	camAt    time.Time
+
+	jobsMu sync.Mutex
+	jobs   map[string]*exportJob // running or last finished export, by incident ID
 }
 
 func (a *App) settings() Settings {
@@ -79,6 +82,7 @@ func main() {
 	noBrowser := flag.Bool("no-browser", false, "don't open the browser")
 	demo := flag.Bool("demo", false, "force demo mode (fake cameras)")
 	exports := flag.String("exports", "", "use this exports folder instead of the saved setting")
+	webDir := flag.String("webdir", "", "developers: serve the page files from this folder instead of the built-in copy")
 	flag.Parse()
 
 	s := loadSettings()
@@ -120,6 +124,9 @@ func main() {
 	}()
 
 	sub, _ := fs.Sub(webFS, "web")
+	if *webDir != "" {
+		sub = os.DirFS(*webDir)
+	}
 	srv := &http.Server{Handler: app.routes(http.FileServer(http.FS(sub))), ReadHeaderTimeout: 10 * time.Second}
 	fmt.Printf("Video Security Lookup %s (%s mode)\nOpen %s\nExports: %s\nClose this window to stop the app.\n", version, s.Mode, url, s.ExportRoot)
 	if !*noBrowser {

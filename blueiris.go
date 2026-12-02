@@ -335,6 +335,9 @@ func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string) (strin
 		for _, e := range list {
 			status, _ := e["status"].(string)
 			uri, _ := e["uri"].(string)
+			if p, ok := e["progress"].(float64); ok && p >= 0 && p <= 100 { // verify: field name and 0–100 scale
+				reportProgress(ctx, p*0.7)
+			}
 			src, _ := e["path"].(string)
 			if uri != "" && strings.EqualFold(status, "done") && (src == "" || strings.Contains(src, strings.Trim(clipPath, "@/"))) {
 				return uri, nil
@@ -371,7 +374,11 @@ func (b *blueIrisSource) download(ctx context.Context, uri, dest string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, res.Body); err != nil {
+	body := io.Reader(res.Body)
+	if res.ContentLength > 0 {
+		body = &progressReader{r: res.Body, ctx: ctx, size: res.ContentLength, from: 70, to: 100}
+	}
+	if _, err := io.Copy(f, body); err != nil {
 		f.Close()
 		return err
 	}

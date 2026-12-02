@@ -185,6 +185,16 @@ func (d *demoSource) ClipNames(ctx context.Context, cam string, from, to time.Ti
 }
 
 func (d *demoSource) Export(ctx context.Context, cam string, from, to time.Time, destBase string) (string, error) {
+	// Pretend to work for a moment (longer clips take longer) so progress can be seen.
+	total := min(1500*time.Millisecond+to.Sub(from)/40, 6*time.Second)
+	for step := 1; step <= 10; step++ {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(total / 10):
+		}
+		reportProgress(ctx, float64(step*10))
+	}
 	path := destBase + " (demo placeholder).txt"
 	body := fmt.Sprintf("DEMO MODE: no real video.\r\nOn the camera PC this file is an MP4 exported by Blue Iris.\r\n\r\nCamera: %s\r\nFrom:   %s\r\nTo:     %s\r\n",
 		cam, from.Format(time.RFC1123), to.Format(time.RFC1123))
