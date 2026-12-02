@@ -86,6 +86,8 @@ func (a *App) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/incidents/{id}/export", a.hExport)
 	mux.HandleFunc("GET /api/incidents/{id}/export", a.hExportProgress)
 	mux.HandleFunc("GET /api/exports", a.hExports)
+	mux.HandleFunc("GET /api/update", a.hUpdate)
+	mux.HandleFunc("POST /api/update/install", a.hUpdateInstall)
 	mux.HandleFunc("POST /api/incidents/{id}/keep", a.hKeep)
 	mux.HandleFunc("POST /api/incidents/{id}/still-needed", a.hStillNeeded)
 	mux.HandleFunc("POST /api/incidents/{id}/open", a.hOpen)
@@ -506,6 +508,27 @@ func (a *App) hExports(w http.ResponseWriter, r *http.Request) {
 		out = []row{}
 	}
 	writeJSON(w, out)
+}
+
+// hUpdate reports whether a newer version is on GitHub (?force=1 checks again now).
+func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	writeJSON(w, checkUpdate(ctx, r.URL.Query().Get("force") == "1"))
+}
+
+// hUpdateInstall installs the newer version and, if that worked, closes this copy so the new
+// one (already started) can take over. The page waits and reloads.
+func (a *App) hUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if err := a.installUpdate(ctx); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	a.store.Log("update", nil, "updated from "+version)
+	writeJSON(w, map[string]any{"ok": true})
+	go func() { time.Sleep(800 * time.Millisecond); os.Exit(0) }()
 }
 
 // hExportProgress returns the incident's running (or last) export, or null if there is none.
