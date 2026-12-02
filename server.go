@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -94,6 +95,13 @@ func (a *App) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/open-exports", func(w http.ResponseWriter, r *http.Request) {
 		_ = os.MkdirAll(a.settings().ExportRoot, 0o755)
 		if err := openPath(a.settings().ExportRoot); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/open-log", func(w http.ResponseWriter, r *http.Request) {
+		if err := openPath(configDir()); err != nil {
 			writeErr(w, 500, err)
 			return
 		}
@@ -449,10 +457,18 @@ func (a *App) hExport(w http.ResponseWriter, r *http.Request) {
 	a.jobsMu.Unlock()
 
 	// Runs in the background so the page can show progress; it keeps going if the page is closed.
+	// A panic here is caught and shown as a failed export rather than closing the app.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Hour) // a backstop only; stalls are caught per clip
 		defer cancel()
+		defer recoverLog("export "+id, func(msg string) {
+			job.mu.Lock()
+			defer job.mu.Unlock()
+			job.Done, job.Error = true, msg
+		})
+		log.Printf("export %s: started (%d step(s), copy to %q)", id, len(job.Items), req.CopyTo)
 		res, err := a.exportIncident(ctx, id, req.CopyTo, job)
+		log.Printf("export %s: finished, %d file(s), err=%v, warnings=%q", id, len(res.Files), err, res.Warnings)
 		job.mu.Lock()
 		defer job.mu.Unlock()
 		job.Done = true

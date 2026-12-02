@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var version = "0.2.0" // set the release number here; build.sh reads it
+var version = "0.2.1" // set the release number here; build.sh reads it
 
 //go:embed web
 var webFS embed.FS
@@ -98,6 +98,9 @@ func main() {
 		os.Exit(runCleanupCommand(s))
 	}
 
+	setupLogging()
+	keepConsoleFromFreezing()
+	log.Printf("starting Video Security Lookup %s (%s mode), exports in %s", version, s.Mode, s.ExportRoot)
 	app, err := newApp(s)
 	if err != nil {
 		log.Fatal(err)
@@ -124,7 +127,7 @@ func main() {
 	}
 
 	removeOldExe()
-	go func() {
+	safeGo("startup checks", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		checkUpdate(ctx, false)
@@ -132,14 +135,17 @@ func main() {
 		if n, err := app.runCleanup(ctx); n > 0 || err != nil {
 			log.Printf("startup cleanup: %d incident(s) cleaned, err=%v", n, err)
 		}
-	}()
+	})
 
 	sub, _ := fs.Sub(webFS, "web")
 	if *webDir != "" {
 		sub = os.DirFS(*webDir)
 	}
-	srv := &http.Server{Handler: app.routes(http.FileServer(http.FS(sub))), ReadHeaderTimeout: 10 * time.Second}
-	fmt.Printf("Video Security Lookup %s (%s mode)\nOpen %s\nExports: %s\nClose this window to stop the app.\n", version, s.Mode, url, s.ExportRoot)
+	srv := &http.Server{Handler: app.routes(http.FileServer(http.FS(sub))), ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog: log.Default()} // a crashed page request is logged; the app keeps running
+	fmt.Printf("Video Security Lookup %s (%s mode)\nOpen %s\nExports: %s\nLog: %s\n\n"+
+		"Keep this window open while using the app (you can minimize it).\nClosing it stops the app and any export in progress.\n\n",
+		version, s.Mode, url, s.ExportRoot, logPath())
 	if !*noBrowser {
 		go func() { time.Sleep(400 * time.Millisecond); _ = openPath(url) }()
 	}

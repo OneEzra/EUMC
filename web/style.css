@@ -285,3 +285,8 @@ dialog.modal h2 { margin-bottom: 4px; }
 .updbox { align-items: flex-start; }
 .updbox details { margin-top: 6px; font-size: 14px; } .updbox summary { cursor: pointer; }
 .updnotes { white-space: pre-wrap; margin-top: 6px; max-height: 220px; overflow: auto; font-size: 13px; }
+
+/* Shown while the app isn't answering (its window was closed or it stopped). */
+.downbar{position:sticky;top:0;z-index:50;background:#fdecea;color:#7a1c14;border-bottom:1px solid #f1b8b1;padding:12px 20px;font-size:14px;line-height:1.45}
+.downbar .linkbtn{color:inherit;font-weight:600}
+@media (prefers-color-scheme:dark){.downbar{background:#4a1d19;color:#ffd9d4;border-color:#7a2c25}}
