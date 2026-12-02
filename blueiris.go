@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -284,6 +285,7 @@ func (b *blueIrisSource) ClipNames(ctx context.Context, cam string, from, to tim
 
 // Export asks Blue Iris to convert the range to MP4 (no re-encode), waits, then downloads it.
 // verify: the "export" command parameters and the way finished exports are listed and downloaded.
+// Until that is confirmed on the camera PC, every reply is written to app.log.
 func (b *blueIrisSource) Export(ctx context.Context, cam string, from, to time.Time, destBase string) (string, error) {
 	list, err := b.clips(ctx, cam, from.Add(-3*time.Hour), to)
 	if err != nil {
@@ -305,46 +307,155 @@ func (b *blueIrisSource) Export(ctx context.Context, cam string, from, to time.T
 		if len(parts) > 1 {
 			dest = fmt.Sprintf("%s part %d.mp4", destBase, i+1)
 		}
-		var started map[string]any
+		// What is already in Blue Iris's export list, so the new entry can be told apart.
+		before, _ := b.exportList(ctx)
+		seen := map[string]bool{}
+		for _, e := range before {
+			seen[exportKey(e)] = true
+		}
+		var started json.RawMessage
 		if err := b.call(ctx, map[string]any{
 			"cmd": "export", "path": c.Path,
 			"startms": s.Start - c.span().Start, "msec": s.End - s.Start,
 			"format": 1, "reencode": false, "audio": true,
 		}, &started); err != nil {
+			log.Printf("blue iris: export of %s failed to start: %v", c.Path, err)
 			return "", err
 		}
-		uri, err := b.waitExport(ctx, c.Path)
+		log.Printf("blue iris: export of %s queued (%d ms from %d), reply: %s", c.Path, s.End-s.Start, s.Start-c.span().Start, short(started))
+		var startedObj map[string]any
+		_ = json.Unmarshal(started, &startedObj)
+		uri, err := b.waitExport(ctx, c.Path, seen, startedObj, time.Duration(s.End-s.Start)*time.Millisecond)
 		if err != nil {
+			log.Printf("blue iris: export of %s: %v", c.Path, err)
 			return "", err
 		}
 		if err := b.download(ctx, uri, dest); err != nil {
+			log.Printf("blue iris: download of %s failed: %v", uri, err)
 			return "", err
 		}
+		log.Printf("blue iris: saved %s", dest)
 		written = append(written, dest)
 	}
 	return strings.Join(written, "\n"), nil
 }
 
-func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string) (string, error) {
-	deadline := time.Now().Add(15 * time.Minute)
-	for time.Now().Before(deadline) {
-		var list []map[string]any
-		if err := b.call(ctx, map[string]any{"cmd": "export"}, &list); err != nil {
+// exportList is Blue Iris's list of queued and finished exports.
+func (b *blueIrisSource) exportList(ctx context.Context) ([]map[string]any, error) {
+	var raw json.RawMessage
+	if err := b.call(ctx, map[string]any{"cmd": "export"}, &raw); err != nil {
+		return nil, err
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("unexpected export list from Blue Iris: %s", short(raw))
+	}
+	return list, nil
+}
+
+func exportKey(e map[string]any) string {
+	return fmt.Sprint(e["uri"], "|", e["path"], "|", e["created"], "|", e["id"])
+}
+
+func str(e map[string]any, k string) string { s, _ := e[k].(string); return s }
+
+// short trims a Blue Iris reply for the log.
+func short(b []byte) string {
+	if len(b) > 1500 {
+		return string(b[:1500]) + "…"
+	}
+	return string(b)
+}
+
+// exportPct reads an entry's progress (0–100) if Blue Iris gives one.
+func exportPct(e map[string]any) (float64, bool) {
+	for _, k := range []string{"progress", "pct", "percent"} {
+		if p, ok := e[k].(float64); ok && p >= 0 && p <= 100 {
+			if p > 0 && p < 1 && p != float64(int(p)) {
+				p *= 100 // a 0–1 fraction
+			}
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+// waitExport polls Blue Iris until our export is finished and returns its download path.
+// Our entry is the one Blue Iris named when it queued the export, or else the one that wasn't
+// in the list before (exports run one at a time), or else one made from the same clip.
+func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string, seen map[string]bool, started map[string]any, length time.Duration) (string, error) {
+	// No fixed time limit: a long clip can take as long as it needs while Blue Iris shows it
+	// moving (progress, status or size changing). We only give up if our export never appears,
+	// or stops changing for stallLimit. The whole export has a 12-hour backstop.
+	const appearLimit, stallLimit = 3 * time.Minute, 5 * time.Minute
+	lastChange, lastSig, found := time.Now(), "", false
+	_ = length
+	ids := map[string]bool{}
+	for _, k := range []string{"path", "uri", "id"} {
+		if v := fmt.Sprint(started[k]); started[k] != nil && v != "" && v != clipPath {
+			ids[v] = true
+		}
+	}
+	ours := func(e map[string]any) bool {
+		for _, k := range []string{"path", "uri", "id"} {
+			if e[k] != nil && ids[fmt.Sprint(e[k])] {
+				return true
+			}
+		}
+		if len(ids) > 0 {
+			return false
+		}
+		if !seen[exportKey(e)] {
+			return true
+		}
+		src := str(e, "path")
+		return src != "" && strings.Contains(src, strings.Trim(clipPath, "@/"))
+	}
+	lastLogged := ""
+	for {
+		var raw json.RawMessage
+		if err := b.call(ctx, map[string]any{"cmd": "export"}, &raw); err != nil {
 			return "", err
 		}
+		if r := string(raw); r != lastLogged { // log each change, so the format can be checked later
+			log.Printf("blue iris: export list: %s", short(raw))
+			lastLogged = r
+		}
+		var list []map[string]any
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return "", fmt.Errorf("unexpected export list from Blue Iris: %s", short(raw))
+		}
 		for _, e := range list {
-			status, _ := e["status"].(string)
-			uri, _ := e["uri"].(string)
-			if p, ok := e["progress"].(float64); ok && p >= 0 && p <= 100 { // verify: field name and 0–100 scale
+			if !ours(e) {
+				continue
+			}
+			status := strings.ToLower(str(e, "status"))
+			uri := str(e, "uri")
+			p, hasPct := exportPct(e)
+			if sig := fmt.Sprint(status, "|", e["progress"], "|", e["pct"], "|", e["percent"], "|", e["size"], "|", uri); !found || sig != lastSig {
+				found, lastSig, lastChange = true, sig, time.Now()
+			}
+			if hasPct {
 				reportProgress(ctx, p*0.7)
 			}
-			src, _ := e["path"].(string)
-			if uri != "" && strings.EqualFold(status, "done") && (src == "" || strings.Contains(src, strings.Trim(clipPath, "@/"))) {
+			switch {
+			case strings.Contains(status, "error") || strings.Contains(status, "fail"):
+				msg := str(e, "error")
+				if msg == "" {
+					msg = status
+				}
+				return "", fmt.Errorf("Blue Iris reported an export error: %s", msg)
+			case uri != "" && (status == "done" || status == "complete" || status == "completed" || status == "finished" ||
+				(status == "" && hasPct && p >= 100)):
 				return uri, nil
 			}
-			if strings.EqualFold(status, "error") {
-				return "", errors.New("Blue Iris reported an export error")
-			}
+		}
+		idle := time.Since(lastChange)
+		if !found && idle > appearLimit {
+			return "", fmt.Errorf("Blue Iris didn't start the export within %s (the replies are in app.log)", appearLimit)
+		}
+		if found && idle > stallLimit {
+			return "", fmt.Errorf("Blue Iris's export stopped moving for %s (the replies are in app.log)", stallLimit)
 		}
 		select {
 		case <-ctx.Done():
@@ -352,7 +463,6 @@ func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string) (strin
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return "", errors.New("timed out waiting for Blue Iris to finish the export")
 }
 
 func (b *blueIrisSource) download(ctx context.Context, uri, dest string) error {
@@ -367,6 +477,7 @@ func (b *blueIrisSource) download(ctx context.Context, uri, dest string) error {
 		return err
 	}
 	defer res.Body.Close()
+	log.Printf("blue iris: download /clips/%s: %s, %d bytes", strings.TrimPrefix(uri, "/"), res.Status, res.ContentLength)
 	if res.StatusCode != 200 {
 		return fmt.Errorf("download failed: %s", res.Status)
 	}

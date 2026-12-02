@@ -28,6 +28,12 @@ settings or files.
 - Settings, including the Blue Iris login, are stored only on the PC
   (`%APPDATA%\VideoSecurityLookup\settings.json`). Nothing site-specific is
   in this repository.
+- The app keeps its own log (`%APPDATA%\VideoSecurityLookup\app.log`, plus
+  `crash.log` if it ever crashes) with exports step by step and Blue Iris's
+  replies, for troubleshooting. No passwords are written to it.
+  **Settings → Open log folder** opens it.
+- Keep the app's black window open while using it (minimizing is fine).
+  Closing it stops the app and any export in progress.
 - Every lookup, search, export, keep change and cleanup is appended to
   `lookup-log.csv` in the exports folder. The log is only appended to.
 - **Automatic cleanup:** video in an export folder is removed a set number of

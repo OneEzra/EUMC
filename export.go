@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -106,6 +107,11 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string, job *export
 			if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
 				break
 			}
+			// An earlier export of this same lookup that was cut off (e.g. the app was closed):
+			// carry on in its folder rather than starting a "(2)" copy.
+			if id, err := os.ReadFile(filepath.Join(folder, markerFile)); err == nil && string(id) == in.ID {
+				break
+			}
 			folder = filepath.Join(root, fmt.Sprintf("%s (%d)", name, i))
 		}
 	}
@@ -140,8 +146,10 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string, job *export
 			from, to := time.UnixMilli(m.Start), time.UnixMilli(m.End)
 			base := fmt.Sprintf("%s - %s %s", name, safeName(cams[cam], 40), from.Format("15-04-05"))
 			stepCtx := withProgress(ctx, func(p float64) { job.set(key, func(it *jobItem) { it.Pct = p }) })
+			log.Printf("export %s: %s on %s (%s, %ds) starting", id, name, cam, from.Format(time.DateTime), (m.End-m.Start)/1000)
 			paths, err := a.source.Export(stepCtx, cam, from, to, filepath.Join(folder, base))
 			if err != nil {
+				log.Printf("export %s: %s on %s failed: %v", id, name, cam, err)
 				res.Warnings = append(res.Warnings, fmt.Sprintf("%s, %s: %v", name, cams[cam], err))
 				job.finish(key, err)
 				continue

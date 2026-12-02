@@ -29,14 +29,38 @@ const S = {
 };
 
 async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: { "Content-Type": "application/json", "X-VSL": "1" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { "Content-Type": "application/json", "X-VSL": "1" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    appDown(true); // nothing answered: the app's window was closed or the app stopped
+    throw new Error("Video Security Lookup isn't running. Start it again, then refresh this page.");
+  }
+  appDown(false);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+
+// A bar across the top while the app isn't answering, so a closed app doesn't look like
+// "no lookups" or a stuck export. It checks every few seconds and goes away once the app is back.
+function appDown(down) {
+  let el = $("#downBar");
+  if (!down) { if (el) { el.remove(); clearInterval(appDown.t); appDown.t = null; } return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "downBar";
+    el.className = "downbar";
+    el.setAttribute("role", "alert");
+    el.innerHTML = `<b>Video Security Lookup isn't running.</b> Its window on this PC may have been closed, which also stops any export. Start it again from its shortcut (or the .exe), then <button class="linkbtn" onclick="location.reload()">refresh this page</button>.`;
+    document.body.prepend(el);
+    const b = $("#expBadge"); if (b) b.hidden = true;
+  }
+  if (!appDown.t) appDown.t = setInterval(() => fetch("/api/status").then((r) => r.ok && appDown(false)).catch(() => {}), 4000);
 }
 
 function toast(msg) {
@@ -89,7 +113,7 @@ async function loadStatus() {
 }
 
 function statusChips(st) {
-  if (!st) return `<div class="chip"><span class="dot bad"></span>Can't reach the app</div>`;
+  if (!st) return `<div class="chip"><span class="dot bad"></span>The app isn't running</div>`;
   const chips = [];
   const c = st.clock || {};
   if (c.checked) {
@@ -186,7 +210,7 @@ async function home() {
     $("#homeRecent").innerHTML = list.length ? list.map((i) => `<button class="lookcard" data-reopen="${i.id}" aria-label="Open ${esc(i.reason)}">
       <span><b>${esc(i.reason)}</b><br><span class="muted">${esc(i.name)} · ${fmtShortDate(i.created)} · ${LEVELS[i.level]?.[0] || ""}${i.moments?.length ? ` · ${i.moments.length} moment${i.moments.length > 1 ? "s" : ""}` : ""}</span></span>
       <span class="go" aria-hidden="true">Open ›</span></button>`).join("") : "No lookups yet.";
-  } catch { $("#homeRecent").textContent = "Couldn't load lookups."; }
+  } catch (e) { $("#homeRecent").textContent = "Couldn't load lookups. " + e.message; }
 }
 
 // ---- Start a lookup ----
@@ -814,7 +838,7 @@ function renderSide() {
 // tells the current page (S.onExports) so it can redraw progress. Polls only while one runs.
 async function watchExports() {
   clearTimeout(watchExports.t);
-  try { S.exports = await api("GET", "/api/exports"); } catch { S.exports = S.exports || []; }
+  try { S.exports = await api("GET", "/api/exports"); } catch { S.exports = []; } // app not answering: nothing known to be running
   const running = S.exports.filter((r) => r.job && !r.job.done).length;
   const badge = $("#expBadge");
   if (badge) { badge.hidden = !running; badge.textContent = running ? `${running} running` : ""; }
@@ -851,13 +875,15 @@ function jobSummary(job) {
   const pct = job.done ? 100 : tot ? (got / tot) * 100 : 0;
   let text;
   if (job.done) text = job.error ? "Export stopped" : `Finished in ${fmtDur(Math.max(1000, (job.items.reduce((m, it) => Math.max(m, it.ended || 0), 0) || now) - job.started))}`;
-  else if (!rate) text = "Working out how long this will take…";
+  else if (!rate) text = `Running ${clockTime(now - job.started)} · the first clip sets the time estimate`;
   else if (left < 60) text = "Less than a minute left";
   else text = `About ${Math.round(left / 60)} min left`;
   return { pct, text };
 }
 const bar = (pct, state) => `<div class="pbar ${state || ""} ${pct === null ? "busy" : ""}"><i style="width:${pct === null ? 100 : pct.toFixed(1)}%"></i></div>`;
-const stateWord = (st, pct) => st === "done" ? "Done" : st === "failed" ? "Didn't work" : st === "working" ? (pct === null ? "Working…" : `${Math.round(pct)}%`) : "Waiting";
+const clockTime = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+// "Working… 0:42" when there's no percentage, so a slow step still visibly moves.
+const stateWord = (st, pct, since) => st === "done" ? "Done" : st === "failed" ? "Didn't work" : st === "working" ? (pct === null ? `Working… ${since ? clockTime(Date.now() - since) : ""}` : `${Math.round(pct)}%`) : "Waiting";
 
 // Rows for an export: summary page, each moment (its cameras rolled together), copy to a drive.
 // Without a job it lists what will be exported; with one, each row gets its progress bar.
@@ -877,7 +903,8 @@ function exportRows(inc, job, pendingMoments, copyLabel) {
     const ps = items.map((it) => itemPct(it, rate));
     const pct = ps.some((x) => x === null) ? null : ps.length ? ps.reduce((n, x) => n + x, 0) / ps.length : 0;
     const err = items.find((it) => it.error)?.error;
-    return `<div class="exprog">${bar(pct, st)}<span class="small ${st === "failed" ? "err" : "muted"}">${stateWord(st, pct)}</span></div>${err ? `<div class="small err">${esc(err)}</div>` : ""}`;
+    const since = Math.min(...items.filter((it) => it.state === "working" && it.started).map((it) => it.started));
+    return `<div class="exprog">${bar(pct, st)}<span class="small ${st === "failed" ? "err" : "muted"}">${stateWord(st, pct, isFinite(since) ? since : 0)}</span></div>${err ? `<div class="small err">${esc(err)}</div>` : ""}`;
   };
   const moments = job ? inc.moments.filter((m) => job.items.some((it) => it.moment === m.id)) : pendingMoments;
   const rows = [`<li class="exrow"><div class="exicon" aria-hidden="true">▤</div><div class="exbody"><b>Summary page</b>
@@ -1015,7 +1042,7 @@ async function exports() {
   view.innerHTML = `<h1>Exports</h1><p class="muted">Exports keep running in the background while you use the rest of the app.</p><div id="exList"><div class="empty"><span class="spin"></span></div></div>`;
   const draw = (rows) => {
     const box = $("#exList"); if (!box) return;
-    if (!rows.length) { box.innerHTML = `<div class="card empty">Nothing exported yet.</div>`; return; }
+    if (!rows.length) { box.innerHTML = `<div class="card empty">${$("#downBar") ? "Can't show exports while the app isn't running." : "Nothing exported yet."}</div>`; return; }
     box.innerHTML = rows.map(({ incident: inc, job }) => {
       const running = job && !job.done;
       const files = inc.moments.reduce((n, m) => n + (m.files?.length || 0), 0);
@@ -1043,7 +1070,8 @@ async function exports() {
 // ---- Recent lookups ----
 async function recent() {
   view.innerHTML = `<div class="empty"><span class="spin"></span></div>`;
-  const [list, st] = await Promise.all([api("GET", "/api/incidents").catch(() => []), loadStatus()]);
+  let loadErr = "";
+  const [list, st] = await Promise.all([api("GET", "/api/incidents").catch((e) => { loadErr = e.message; return []; }), loadStatus()]);
   const status = (i) => {
     if (i.videoRemoved) return `<span class="badge gray">Video removed</span>`;
     if (!i.folder) return `<span class="badge gray">Not exported</span>`;
@@ -1060,7 +1088,7 @@ async function recent() {
         <td>${esc(i.name)}</td><td>${i.moments.length}</td><td>${status(i)}</td>
         <td>${i.folder && !i.videoRemoved ? `<label class="switch" title="Skip automatic cleanup"><input type="checkbox" data-keep="${i.id}" ${i.keep ? "checked" : ""}></label>` : ""}</td>
         <td style="white-space:nowrap"><button class="btn sm" data-reopen="${i.id}">Open</button> ${i.folder ? `<button class="btn sm ghost" data-folder="${i.id}">Folder</button>` : ""}</td></tr>`).join("")}
-      </tbody></table>` : `<div class="card empty">No lookups yet. <button class="btn primary" data-go="start" style="margin-left:8px">Start a lookup</button></div>`}
+      </tbody></table>` : loadErr ? `<div class="card empty">Couldn't load lookups. ${esc(loadErr)}</div>` : `<div class="card empty">No lookups yet. <button class="btn primary" data-go="start" style="margin-left:8px">Start a lookup</button></div>`}
     <p class="small muted" style="margin-top:14px">Every lookup, search and export is written to <b>lookup-log.csv</b> in the exports folder. Video in exported folders is removed ${st?.retentionDays || 90} days after export unless Keep is on.</p>`;
   $("#openExports").onclick = () => api("POST", "/api/open-exports").catch((e) => toast(e.message));
   view.onclick = async (e) => {
@@ -1170,6 +1198,10 @@ async function settings() {
     <p class="small muted">The app checks GitHub for a newer version when it starts and once a week, or right away with the button below. Updating keeps your settings, lookups and exports.</p>
     <div id="updArea"><p class="small muted">Checking…</p></div>
     <div class="row"><button class="btn" id="updCheck">Check for updates</button></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:28px 0">
+    <h2>If something goes wrong</h2>
+    <p class="small muted">The app keeps a log of what it did, including exports step by step and Blue Iris's replies (no passwords). If something misbehaves, send <b>app.log</b> from this folder (and <b>crash.log</b> if it's there).</p>
+    <div class="row"><button class="btn" id="openLog">Open log folder</button></div>
     <p class="tiny muted" style="margin-top:28px">Video Security Lookup ${esc(st?.version || "")}</p>
   </div>`;
   const syncMode = () => ($("#biFields").style.display = $("input[name=mode]:checked").value === "blueiris" ? "" : "none");
@@ -1177,6 +1209,7 @@ async function settings() {
   const syncPass = () => { $("#biPass").disabled = $("#biNoPass").checked; if ($("#biNoPass").checked) $("#biPass").value = ""; };
   $("#biNoPass").onchange = syncPass; syncPass();
   const collect = () => ({ mode: $("input[name=mode]:checked").value, blueIrisUrl: $("#biUrl").value.trim(), blueIrisUser: $("#biUser").value.trim(), blueIrisPass: $("#biNoPass").checked ? "" : $("#biPass").value, noPass: $("#biNoPass").checked, exportRoot: $("#root").value.trim(), retentionDays: +$("#ret").value || 90, padBeforeSec: +$("#padB").value, padAfterSec: +$("#padA").value });
+  $("#openLog").onclick = () => api("POST", "/api/open-log").catch((e) => toast(e.message));
   $("#test").onclick = async () => {
     $("#testRes").textContent = "Testing…";
     try { const r = await api("POST", "/api/settings/test", collect()); $("#testRes").innerHTML = `<span style="color:var(--accent)">Connected. ${r.cameras} cameras found.</span>`; }
