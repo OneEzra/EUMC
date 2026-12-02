@@ -32,9 +32,14 @@ type sumNote struct {
 }
 type sumMoment struct {
 	Key, Label, Range, Duration string
-	Cameras                     []string
-	Files                       []string
+	Thumb                       string // a snapshot from this moment (relative path), if there is one
+	Play                        string // the first video file, for the thumbnail's play button
+	Videos                      []sumVideo
 	Clips                       []string
+	Removed                     bool
+}
+type sumVideo struct {
+	Camera, File string
 }
 type sumTick struct {
 	Left  float64
@@ -121,18 +126,33 @@ func (a *App) writeSummary(ctx context.Context, in *Incident) error {
 		d.Status = "Video files in this folder will be deleted automatically after " + time.UnixMilli(in.DeleteAfter).Format("Jan 2, 2006") + ". Copy them elsewhere if they must be kept."
 	}
 
+	// Moments keep the number they have in the app (capture order), even though they are
+	// listed here by time. The number is also at the start of each exported file name.
+	number := map[string]int{}
+	for i, m := range in.Moments {
+		number[m.ID] = i + 1
+	}
+
 	// lanes: one per camera used, in first-appearance order
 	laneIdx := map[string]int{}
-	for i, m := range moments {
-		key := fmt.Sprint(i + 1)
+	for _, m := range moments {
+		n := number[m.ID]
+		key := fmt.Sprint(n)
 		var files []string
 		for _, f := range m.Files {
 			files = append(files, filepath.ToSlash(f))
 		}
 		sm := sumMoment{Key: key, Label: customLabel(m.Label), Range: hhmmss(m.Start) + " – " + hhmmss(m.End),
-			Duration: fmtDur(time.Duration(m.End-m.Start) * time.Millisecond), Files: files}
+			Duration: fmtDur(time.Duration(m.End-m.Start) * time.Millisecond), Removed: in.VideoRemoved}
 		for _, cam := range m.Cameras {
-			sm.Cameras = append(sm.Cameras, cams[cam])
+			// the middle of the three snapshots taken at export (same name the export used)
+			if sm.Thumb == "" {
+				t := time.UnixMilli(m.Start + (m.End-m.Start)/2)
+				snap := fmt.Sprintf("snapshots/%d %s %s-2.jpg", n, safeName(cams[cam], 40), t.Format("15-04-05"))
+				if _, err := os.Stat(filepath.Join(in.Folder, filepath.FromSlash(snap))); err == nil {
+					sm.Thumb = snap
+				}
+			}
 			if names, err := a.source.ClipNames(ctx, cam, time.UnixMilli(m.Start), time.UnixMilli(m.End)); err == nil {
 				for _, n := range names {
 					sm.Clips = append(sm.Clips, cams[cam]+": "+n)
@@ -154,8 +174,17 @@ func (a *App) writeSummary(ctx context.Context, in *Incident) error {
 			if in.VideoRemoved {
 				href = ""
 			}
+			if href != "" {
+				sm.Videos = append(sm.Videos, sumVideo{Camera: cams[cam], File: href})
+				if sm.Play == "" {
+					sm.Play = href
+				}
+			} else {
+				sm.Videos = append(sm.Videos, sumVideo{Camera: cams[cam]})
+			}
 			d.Lanes[li].Bars = append(d.Lanes[li].Bars, sumBar{
-				Left: pos(m.Start), Width: max(pos(m.End)-pos(m.Start), 1.5), Key: key, Label: sm.Label, Range: sm.Range, Href: href,
+				Left: pos(m.Start), Width: max(pos(m.End)-pos(m.Start), 1.5), Key: key, Label: sm.Label,
+				Range: sm.Range + " · " + sm.Duration, Href: href,
 			})
 		}
 		d.Moments = append(d.Moments, sm)
@@ -229,35 +258,59 @@ main{max-width:980px;margin:0 auto;padding:28px 16px 60px}h1{font-size:24px;font
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:14px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:500}
 .snaps{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}.snaps img{width:100%;border-radius:6px;border:1px solid var(--line);display:block}.snaps figcaption{font-size:11px;color:var(--muted);margin-top:2px;word-break:break-all}
 small{color:var(--muted)}ul{margin:4px 0;padding-left:18px}
+a{color:inherit}
+.clock{margin-top:4px;font-size:12px;color:var(--muted)}
+.moments{display:grid;gap:10px}
+.mom{display:grid;grid-template-columns:200px minmax(0,1fr);gap:16px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.mthumb{position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:var(--track)}
+.mthumb a{display:block;width:100%;height:100%;color:#fff}
+.mthumb img,.mthumb .noimg{width:100%;height:100%;object-fit:cover;display:block}
+.mkey{position:absolute;left:6px;top:6px;min-width:22px;height:22px;padding:0 6px;border-radius:6px;background:rgba(20,18,50,.75);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center}
+.play{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;background:rgba(0,0,0,.55);border:2px solid rgba(255,255,255,.85)}
+.play::after{content:"";position:absolute;left:18px;top:13px;border-left:14px solid #fff;border-top:9px solid transparent;border-bottom:9px solid transparent}
+.mthumb a:hover .play{background:rgba(0,0,0,.75)}
+.mhead{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;font-size:16px}.mhead span{color:var(--muted)}.mhead .mdur{margin-left:auto;color:var(--text);font-weight:600}
+.mtime{color:var(--muted);font-size:14px;margin:2px 0 8px}
+.vid{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.playbtn{display:inline-block;padding:5px 12px;border-radius:7px;background:var(--barb);color:var(--bg);text-decoration:none;font-weight:600;font-size:14px}
+.playbtn:hover{filter:brightness(1.08)}
+.vcam{font-weight:500}.fname{font-size:12px;color:var(--muted);word-break:break-all}.gone{font-size:13px;color:var(--muted)}
+details{margin-top:6px;font-size:13px;color:var(--muted)}summary{cursor:pointer}
+@media (max-width:600px){.mom{grid-template-columns:1fr}}
 @media print{.tl{break-inside:avoid}body{background:#fff}}
 </style></head><body><main>
 <h1>{{.Title}}</h1>
 <div class="meta">{{.LevelLabel}} · looked up by {{.In.Name}} · started {{.Created}}</div>
 {{if .Status}}<div class="status">{{.Status}}</div>{{end}}
 <div class="grid">
-<div class="kv"><b>Exported by</b>{{.In.Name}}</div>
-<div class="kv"><b>Reason</b>{{.In.Reason}}</div>
 <div class="kv"><b>Level</b>{{.LevelLabel}}</div>
-<div class="kv"><b>Time zone</b>{{.Zone}}</div>
-<div class="kv"><b>Clock check</b>{{.Clock}}</div>
+<div class="kv"><b>Reason</b>{{.In.Reason}}</div>
+<div class="kv"><b>Exported by</b>{{.In.Name}}</div>
+<div class="kv"><b>Time zone</b>{{.Zone}}<div class="clock">{{.Clock}}</div></div>
 </div>
 
 <h2>Timeline</h2>
 <div class="tl">
-<div class="lane"><div class="ln">Notes</div><div class="notes">{{range .Notes}}<div class="dot" style="left:{{pct .Left}}" data-i="{{.Time}}{{if .Camera}} · {{.Camera}}{{end}} — {{.Text}}"></div>{{end}}</div></div>
+{{if .Notes}}<div class="lane"><div class="ln">Notes</div><div class="notes">{{range .Notes}}<div class="dot" style="left:{{pct .Left}}" data-i="Note at {{.Time}}{{if .Camera}} · {{.Camera}}{{end}}: {{.Text}}"></div>{{end}}</div></div>{{end}}
 {{$gaps := .Gaps}}{{range .Lanes}}<div class="lane"><div class="ln" title="{{.Name}}">{{.Name}}</div><div class="track">
 {{range $gaps}}<div class="gap" style="left:{{pct .Left}};width:{{pct .Width}}" data-i="{{.Text}}"></div>{{end}}
 {{range .Bars}}<a class="bar" style="left:{{pct .Left}};width:{{pct .Width}}" {{if .Href}}href="{{.Href}}"{{end}} data-i="Moment {{.Key}}{{if .Label}} · {{.Label}}{{end}} · {{.Range}}{{if .Href}} · click to open the clip{{end}}">{{.Key}}</a>{{end}}
 </div></div>{{end}}
 <div class="lane"><div></div><div class="ax">{{range .Ticks}}<span style="left:{{pct .Left}}">{{.Label}}</span>{{end}}</div></div>
-<div id="info">Hover a bar, gap or dot for details.</div>
+<div id="info">Point at a moment for details; click it to play the clip.</div>
 </div>
 
 <h2>Moments</h2>
-<table><tr><th></th><th>Moment</th><th>Time</th><th>Cameras</th><th>Files</th></tr>
-{{range .Moments}}<tr><td><b>{{.Key}}</b></td><td>{{if .Label}}{{.Label}}{{else}}<small>—</small>{{end}}</td><td>{{.Range}}<br><small>{{.Duration}}</small></td><td>{{range .Cameras}}{{.}}<br>{{end}}</td>
-<td>{{range .Files}}<a href="{{.}}">{{.}}</a><br>{{end}}{{if .Clips}}<small>Original Blue Iris recordings:</small><ul>{{range .Clips}}<li><small>{{.}}</small></li>{{end}}</ul>{{end}}</td></tr>{{end}}
-</table>
+<div class="moments">
+{{range .Moments}}<div class="mom">
+<div class="mthumb">{{if .Play}}<a href="{{.Play}}" title="Play moment {{.Key}}">{{end}}{{if .Thumb}}<img src="{{.Thumb}}" alt="Snapshot from moment {{.Key}}">{{else}}<div class="noimg"></div>{{end}}<span class="mkey">{{.Key}}</span>{{if .Play}}<span class="play" aria-hidden="true"></span></a>{{end}}</div>
+<div class="mbody">
+<div class="mhead"><b>Moment {{.Key}}</b>{{if .Label}} <span>· {{.Label}}</span>{{end}}<span class="mdur">{{.Duration}}</span></div>
+<div class="mtime">{{.Range}}</div>
+<div class="vids">{{range .Videos}}<div class="vid">{{if .File}}<a class="playbtn" href="{{.File}}">▶ Play</a>{{else}}<span class="gone">{{if $.In.VideoRemoved}}Video removed by cleanup{{else}}No video saved{{end}}</span>{{end}} <span class="vcam">{{.Camera}}</span>{{if .File}} <span class="fname">{{.File}}</span>{{end}}</div>{{end}}</div>
+{{if .Clips}}<details><summary>Original Blue Iris recordings</summary><ul>{{range .Clips}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
+</div></div>{{end}}
+</div>
 {{if .Gaps}}<p><small>{{range .Gaps}}{{.Text}}. {{end}}The gaps are still in Blue Iris until they age out.</small></p>{{end}}
 
 {{if .In.Notes}}<h2>Notes</h2><table><tr><th>Time</th><th>Camera</th><th>Note</th></tr>{{range .Notes}}<tr><td>{{.Time}}</td><td>{{.Camera}}</td><td>{{.Text}}</td></tr>{{end}}</table>{{end}}

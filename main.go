@@ -31,6 +31,9 @@ type App struct {
 	camMu    sync.Mutex
 	camCache map[string]string
 	camAt    time.Time
+
+	jobsMu sync.Mutex
+	jobs   map[string]*exportJob // running or last finished export, by incident ID
 }
 
 func (a *App) settings() Settings {

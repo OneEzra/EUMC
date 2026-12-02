@@ -19,10 +19,12 @@ import (
 // ---- settings (stored only on this PC, never in the repo) ----
 
 type Settings struct {
-	Mode          string `json:"mode"` // "demo" or "blueiris"
-	BlueIrisURL   string `json:"blueIrisUrl"`
-	BlueIrisUser  string `json:"blueIrisUser"`
-	BlueIrisPass  string `json:"blueIrisPass,omitempty"`
+	Mode         string `json:"mode"` // "demo" or "blueiris"
+	BlueIrisURL  string `json:"blueIrisUrl"`
+	BlueIrisUser string `json:"blueIrisUser"`
+	BlueIrisPass string `json:"blueIrisPass,omitempty"`
+	// NoPass comes from the Settings page only ("this Blue Iris user has no password"); never saved.
+	NoPass        bool   `json:"noPass,omitempty"`
 	ExportRoot    string `json:"exportRoot"`
 	RetentionDays int    `json:"retentionDays"`
 	// Extra time kept around a motion alert when someone taps it to capture a moment.
@@ -80,7 +82,7 @@ func defaultExportRoot() string {
 }
 
 func loadSettings() Settings {
-	s := Settings{Mode: "demo", BlueIrisURL: "http://127.0.0.1:81", BlueIrisUser: "finder", ExportRoot: defaultExportRoot(), RetentionDays: 90}
+	s := Settings{Mode: "demo", BlueIrisURL: "http://127.0.0.1:81", BlueIrisUser: "vsl", ExportRoot: defaultExportRoot(), RetentionDays: 90}
 	if b, err := os.ReadFile(filepath.Join(configDir(), "settings.json")); err == nil {
 		_ = json.Unmarshal(b, &s)
 	}

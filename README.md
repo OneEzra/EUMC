@@ -39,9 +39,11 @@ settings or files.
 
 ## Using it on the camera PC
 
-1. In Blue Iris: **Settings → Web server**, enable it (e.g. port 81). Remote
-   access isn't needed. Under **Settings → Users**, add a non-admin user for
-   this app.
+1. In Blue Iris, click the gear (Settings).
+   - **Web server** tab: enable it (e.g. port 81). Remote access isn't needed.
+   - **Users** tab: add a user for this app, e.g. `vsl`. It doesn't need to be
+     an administrator, and a password is optional (tick **No password** in this
+     app's Settings if you leave it empty). Let it see all cameras.
 2. Download `VideoSecurityLookup.exe` from this repository's **Releases** page
    (no GitHub login needed) and put it somewhere like
    `C:\Program Files\Video Security Lookup\` or the desktop.

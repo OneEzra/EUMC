@@ -60,9 +60,30 @@ func estimateBytes(in *Incident) int64 {
 	return total
 }
 
+// newExportJob lists the steps the person will see: the summary page, each moment on each
+// camera (not yet exported), and the copy to another drive if one was chosen.
+func newExportJob(in *Incident, copyTo string) *exportJob {
+	j := &exportJob{jobView: jobView{Started: time.Now().UnixMilli()}}
+	j.Items = append(j.Items, &jobItem{Key: "summary", State: "waiting", Pct: -1})
+	for _, m := range in.Moments {
+		if m.Exported {
+			continue
+		}
+		for _, cam := range m.Cameras {
+			j.Items = append(j.Items, &jobItem{Key: m.ID + "/" + cam, Moment: m.ID, Camera: cam, State: "waiting", Pct: -1,
+				VideoSec: float64(m.End-m.Start) / 1000})
+		}
+	}
+	if copyTo != "" {
+		j.Items = append(j.Items, &jobItem{Key: "copy", State: "waiting", Pct: -1})
+	}
+	return j
+}
+
 // exportIncident exports every moment not yet exported into the incident's folder under root,
 // writes snapshots, the summary page and a copy of the log, then optionally copies the folder elsewhere.
-func (a *App) exportIncident(ctx context.Context, id, copyTo string) (exportResult, error) {
+// Progress for each step goes to job (which may be nil).
+func (a *App) exportIncident(ctx context.Context, id, copyTo string, job *exportJob) (exportResult, error) {
 	var res exportResult
 	in, ok := a.store.Get(id)
 	if !ok {
@@ -96,6 +117,13 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string) (exportResu
 	}
 	res.Folder = folder
 
+	// A first summary page right away (so the folder makes sense even mid-export);
+	// it is rewritten with the clip links once the videos are done.
+	job.start("summary")
+	draft := in
+	draft.Folder = folder
+	job.finish("summary", a.writeIncidentExtras(ctx, &draft))
+
 	cams := a.cameraNames(ctx)
 	for mi := range in.Moments {
 		m := &in.Moments[mi]
@@ -107,11 +135,15 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string) (exportResu
 			name += " " + safeName(l, 50)
 		}
 		for _, cam := range m.Cameras {
+			key := m.ID + "/" + cam
+			job.start(key)
 			from, to := time.UnixMilli(m.Start), time.UnixMilli(m.End)
 			base := fmt.Sprintf("%s - %s %s", name, safeName(cams[cam], 40), from.Format("15-04-05"))
-			paths, err := a.source.Export(ctx, cam, from, to, filepath.Join(folder, base))
+			stepCtx := withProgress(ctx, func(p float64) { job.set(key, func(it *jobItem) { it.Pct = p }) })
+			paths, err := a.source.Export(stepCtx, cam, from, to, filepath.Join(folder, base))
 			if err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("%s, %s: %v", name, cams[cam], err))
+				job.finish(key, err)
 				continue
 			}
 			for _, p := range strings.Split(paths, "\n") {
@@ -128,6 +160,7 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string) (exportResu
 				snap := fmt.Sprintf("%d %s %s-%d.jpg", mi+1, safeName(cams[cam], 40), t.Format("15-04-05"), k+1)
 				_ = os.WriteFile(filepath.Join(folder, "snapshots", snap), jpg, 0o644)
 			}
+			job.finish(key, nil)
 		}
 		m.Exported = true
 	}
@@ -152,8 +185,11 @@ func (a *App) exportIncident(ctx context.Context, id, copyTo string) (exportResu
 	}
 
 	if copyTo != "" {
+		job.start("copy")
 		dest := filepath.Join(copyTo, filepath.Base(folder))
-		if err := copyDir(folder, dest); err != nil {
+		err := copyDir(folder, dest)
+		job.finish("copy", err)
+		if err != nil {
 			res.Warnings = append(res.Warnings, "copy to "+copyTo+" failed: "+err.Error())
 		} else {
 			res.CopiedTo = dest

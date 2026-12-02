@@ -68,8 +68,10 @@ const customLabel = (l) => { l = (l || "").trim(); return /^(Moment \w+|Motion a
 // ---- navigation ----
 function go(name, ...args) {
   stopPlay();
+  S.onExports = null; // the page being left no longer wants export updates
+  S.view = name;
   $$(".top nav button").forEach((b) => b.classList.toggle("on", b.dataset.go === name));
-  ({ home, start, search, results, exportView, recent, settings })[name](...args);
+  ({ home, start, search, results, exportView, exports, recent, settings })[name](...args);
   view.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -187,11 +189,14 @@ async function start() {
   $$("#startForm input").forEach((i) => i.addEventListener("input", () => ($("#startErr").textContent = "")));
 }
 
+const momentCountText = (i) => { const n = i.moments?.length || 0; return `${n} moment${n === 1 ? "" : "s"} captured`; };
+
 function incidentBar(right = "") {
   const i = S.incident;
   return `<div class="incbar"><span class="title">${esc(i.reason)}</span>
     <span class="badge ${i.level === "official" ? "danger" : i.level === "happened" ? "warn" : "gray"}">${LEVELS[i.level]?.[0]}</span>
-    <span class="muted small">Looked up by ${esc(i.name)}</span>${right ? `<span class="spacer"></span>${right}` : ""}</div>`;
+    <span class="muted small">Looked up by ${esc(i.name)}</span>
+    <span class="badge" id="momCount" ${i.moments?.length ? "" : "hidden"}>${momentCountText(i)}</span>${right ? `<span class="spacer"></span>${right}` : ""}</div>`;
 }
 
 // ---- Search ----
@@ -746,6 +751,7 @@ const momentFrameTime = (m) => Math.round(m.start + Math.min(3000, (m.end - m.st
 
 function renderSide() {
   const i = S.incident;
+  const mc = $("#momCount"); if (mc) { mc.textContent = momentCountText(i); mc.hidden = !i.moments.length; }
   const ms = i.moments, pending = ms.filter((m) => !m.exported).length;
   $("#side").innerHTML = `<h2>This incident</h2>
     <p class="small muted">Moments are the pieces of the story you want to keep. Each one becomes its own video file per camera.</p>
@@ -767,57 +773,236 @@ function renderSide() {
 }
 
 // ---- Export ----
+// ---- Export progress (shared by the export page and the Exports page) ----
+
+// Keeps an eye on exports running in the background: updates the badge in the top bar and
+// tells the current page (S.onExports) so it can redraw progress. Polls only while one runs.
+async function watchExports() {
+  clearTimeout(watchExports.t);
+  try { S.exports = await api("GET", "/api/exports"); } catch { S.exports = S.exports || []; }
+  const running = S.exports.filter((r) => r.job && !r.job.done).length;
+  const badge = $("#expBadge");
+  if (badge) { badge.hidden = !running; badge.textContent = running ? `${running} running` : ""; }
+  S.onExports?.(S.exports);
+  if (running) watchExports.t = setTimeout(watchExports, 1200);
+}
+
+// Seconds of work per second of footage, learned from the clips finished so far
+// (or guessed from the clip in progress). null until there is something to go on.
+function jobRate(job) {
+  const done = job.items.filter((it) => it.state === "done" && it.videoSec > 0 && it.ended > it.started);
+  const vs = done.reduce((n, it) => n + it.videoSec, 0);
+  if (vs > 0) return done.reduce((n, it) => n + (it.ended - it.started) / 1000, 0) / vs;
+  const cur = job.items.find((it) => it.state === "working" && it.videoSec > 0 && it.pct > 5);
+  return cur ? (Date.now() - cur.started) / 1000 / (cur.pct / 100) / cur.videoSec : null;
+}
+function itemPct(it, rate) {
+  if (it.state === "done" || it.state === "failed") return 100;
+  if (it.state === "waiting") return 0;
+  if (it.pct >= 0) return it.pct;
+  if (rate && it.videoSec > 0) return Math.min(95, ((Date.now() - it.started) / 1000) / (rate * it.videoSec) * 100);
+  return null; // working, no idea how far: animated bar
+}
+// Overall percent and a plain-English time left.
+function jobSummary(job) {
+  const rate = jobRate(job), now = Date.now();
+  const weight = (it) => (it.videoSec > 0 ? it.videoSec : 2);
+  let tot = 0, got = 0, left = 0;
+  for (const it of job.items) {
+    const w = weight(it), pct = itemPct(it, rate) ?? 0;
+    tot += w; got += (w * pct) / 100;
+    if (rate && it.state !== "done" && it.state !== "failed") left += rate * (it.videoSec || 1) * (1 - pct / 100);
+  }
+  const pct = job.done ? 100 : tot ? (got / tot) * 100 : 0;
+  let text;
+  if (job.done) text = job.error ? "Export stopped" : `Finished in ${fmtDur(Math.max(1000, (job.items.reduce((m, it) => Math.max(m, it.ended || 0), 0) || now) - job.started))}`;
+  else if (!rate) text = "Working out how long this will take…";
+  else if (left < 60) text = "Less than a minute left";
+  else text = `About ${Math.round(left / 60)} min left`;
+  return { pct, text };
+}
+const bar = (pct, state) => `<div class="pbar ${state || ""} ${pct === null ? "busy" : ""}"><i style="width:${pct === null ? 100 : pct.toFixed(1)}%"></i></div>`;
+const stateWord = (st, pct) => st === "done" ? "Done" : st === "failed" ? "Didn't work" : st === "working" ? (pct === null ? "Working…" : `${Math.round(pct)}%`) : "Waiting";
+
+// Rows for an export: summary page, each moment (its cameras rolled together), copy to a drive.
+// Without a job it lists what will be exported; with one, each row gets its progress bar.
+function exportRows(inc, job, pendingMoments, copyLabel) {
+  const rate = job ? jobRate(job) : null;
+  const itemsFor = (pred) => (job ? job.items.filter(pred) : []);
+  const rowState = (items) => {
+    if (!items.length) return null;
+    if (items.some((it) => it.state === "failed")) return "failed";
+    if (items.every((it) => it.state === "done")) return "done";
+    if (items.some((it) => it.state === "working" || it.state === "done")) return "working";
+    return "waiting";
+  };
+  const progress = (items) => {
+    if (!job) return "";
+    const st = rowState(items) || "waiting";
+    const ps = items.map((it) => itemPct(it, rate));
+    const pct = ps.some((x) => x === null) ? null : ps.length ? ps.reduce((n, x) => n + x, 0) / ps.length : 0;
+    const err = items.find((it) => it.error)?.error;
+    return `<div class="exprog">${bar(pct, st)}<span class="small ${st === "failed" ? "err" : "muted"}">${stateWord(st, pct)}</span></div>${err ? `<div class="small err">${esc(err)}</div>` : ""}`;
+  };
+  const moments = job ? inc.moments.filter((m) => job.items.some((it) => it.moment === m.id)) : pendingMoments;
+  const rows = [`<li class="exrow"><div class="exicon" aria-hidden="true">▤</div><div class="exbody"><b>Summary page</b>
+      <div class="muted small">Timeline, times, snapshots and the log, in one page you can open in any browser</div>${progress(itemsFor((it) => it.key === "summary"))}</div></li>`];
+  for (const m of moments) {
+    const k = inc.moments.indexOf(m), key = momentKey(k), a = fmtTime(m.start), b = fmtTime(m.end), same = a.slice(-2) === b.slice(-2);
+    rows.push(`<li class="exrow"><div class="exthumb"><img loading="lazy" alt="" src="${frameURL(m.cameras[0], momentFrameTime(m), 144)}"><span class="mkey">${key}</span></div>
+      <div class="exbody"><div class="row" style="gap:8px;justify-content:space-between"><b>Moment ${key}${customLabel(m.label) ? ` · ${esc(customLabel(m.label))}` : ""}</b><b class="exdur">${fmtDur(m.end - m.start)}</b></div>
+      <div class="muted small">${fmtShortDate(m.start)} · ${same ? a.slice(0, -3) : a} – ${b} · ${m.cameras.map((c) => esc(camName(c))).join(", ")}${m.cameras.length > 1 ? ` (${m.cameras.length} files)` : ""}</div>
+      ${progress(itemsFor((it) => it.moment === m.id))}</div></li>`);
+  }
+  const copyItems = itemsFor((it) => it.key === "copy");
+  if (copyItems.length || copyLabel) rows.push(`<li class="exrow"><div class="exicon" aria-hidden="true">⇢</div><div class="exbody"><b>Copy to ${esc(copyLabel || "the other drive")}</b>
+      <div class="muted small">The whole folder, after everything above is saved</div>${progress(copyItems)}</div></li>`);
+  return `<ul class="exlist">${rows.join("")}</ul>`;
+}
+function exportOverall(job) {
+  const { pct, text } = jobSummary(job);
+  return `<div class="exoverall"><div class="row" style="justify-content:space-between"><b>${job.done ? (job.error ? "Export stopped" : "Export finished") : "Exporting…"}</b><span class="small muted">${text}</span></div>${bar(pct, job.done ? (job.error ? "failed" : "done") : "working")}</div>`;
+}
+// The folder name the server will make (shown before the first export so people know what to look for).
+function folderPreview(inc) {
+  const clean = (t, n) => (t || "").replace(/[<>:"/\\|?*\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n).replace(/[. ]+$/, "") || "untitled";
+  const t = new Date(inc.moments.length ? Math.min(...inc.moments.map((m) => m.start)) : inc.created);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${t.getFullYear()}-${p2(t.getMonth() + 1)}-${p2(t.getDate())} ${p2(t.getHours())}${p2(t.getMinutes())} ${clean(inc.reason, 50)} - ${clean(inc.name, 30)}`;
+}
+
 async function exportView() {
   const i = S.incident;
   if (!i) return go("home");
   if (!S.status) await loadStatus();
-  const dests = await api("GET", "/api/destinations").catch(() => []);
+  let dests = await api("GET", "/api/destinations").catch(() => []);
+  let job = await api("GET", `/api/incidents/${i.id}/export`).catch(() => null);
   const pending = i.moments.filter((m) => !m.exported);
   const files = pending.reduce((n, m) => n + m.cameras.length, 0);
+  const destLabel = (path) => dests.find((d) => d.path === path)?.label || path;
+  const root = S.status?.exportRoot || "";
   view.innerHTML = `${incidentBar()}
-    <div class="card" style="max-width:760px;margin:0 auto">
+    <div class="card" style="max-width:820px;margin:0 auto">
       <h1>Export</h1>
-      ${pending.length ? `<p class="muted">${pending.length} moment${pending.length > 1 ? "s" : ""} → ${files} video file${files > 1 ? "s" : ""}, plus snapshots and a summary page with the timeline.</p>
-        <ul class="mlist">${pending.map((m) => `<li><span class="mkey">${momentKey(i.moments.indexOf(m))}</span><b>Moment ${momentKey(i.moments.indexOf(m))}</b>${customLabel(m.label) ? ` · ${esc(customLabel(m.label))}` : ""} · ${fmtTime(m.start)} – ${fmtTime(m.end)} · ${m.cameras.map((c) => esc(camName(c))).join(", ")}</li>`).join("")}</ul>`
-        : `<p class="muted">Everything in this incident is already exported. You can still copy the folder to a thumb drive.</p>`}
-      <div class="field"><label class="f">Saved to</label><div class="small" style="padding:10px 12px;background:var(--card2);border:1px solid var(--line);border-radius:8px;word-break:break-all">${esc(i.folder || S.status?.exportRoot + " › (new folder for this incident)")}</div></div>
-      <div class="field"><label class="f" for="copyTo">Also copy to</label>
-        <div class="row"><select id="copyTo" style="flex:1"><option value="">Don't copy</option>${dests.map((d) => `<option value="${esc(d.path)}">${esc(d.label)} · ${fmtBytes(d.free)} free</option>`).join("")}</select>
-        <button class="btn" id="refreshDests">Refresh</button></div>
-        <div class="small muted" style="margin-top:4px">Plug in a thumb drive, then press Refresh.</div></div>
-      <div class="field"><label class="switch"><input type="checkbox" id="keep" ${i.keep ? "checked" : ""}> Keep: skip automatic cleanup</label>
-        <div class="small muted" style="margin-top:4px">${i.keep ? "This incident's video stays until someone turns Keep off." : `Without Keep, video in the export folder is removed ${S.status?.retentionDays || 90} days after export. The summary and snapshots stay. Copies on other drives are never touched.`}</div></div>
-      <div class="err" id="exErr"></div>
-      <div class="row" style="margin-top:12px"><button class="btn primary big" id="doExport">${pending.length ? "Export now" : "Copy now"}</button><button class="btn ghost" id="back">Back</button></div>
+      <p class="muted" id="exIntro">${pending.length ? `${pending.length} moment${pending.length > 1 ? "s" : ""} → ${files} video file${files > 1 ? "s" : ""}, plus a summary page with the timeline.` : "Everything in this incident is already exported. You can still copy the folder to a thumb drive."}</p>
+      <div id="exOverall"></div>
+      <div id="exRows">${exportRows(i, null, pending)}</div>
+      <div id="exSetup">
+        <div class="field"><label class="f">Saved to</label>
+          <div class="savedto">
+            <div class="small"><span class="muted">${i.folder ? "This lookup's folder" : "A new folder for this lookup"}</span><br><b style="word-break:break-all">${esc(i.folder ? i.folder.split(/[\\/]/).pop() : folderPreview(i))}</b><br><span class="muted">inside</span> <span style="word-break:break-all">${esc(root)}</span></div>
+            <button class="btn sm" id="openWhere">Open</button>
+          </div>
+          <div class="small muted" style="margin-top:4px">Set in Settings. Every export goes here.</div></div>
+        <div class="field"><label class="f" for="copyTo">Also copy to</label>
+          <select id="copyTo"></select>
+          <div class="small muted" style="margin-top:4px">Plug in a thumb drive and it shows up here.</div></div>
+        <div class="field"><label class="switch"><input type="checkbox" id="keep" ${i.keep ? "checked" : ""}> Keep: skip automatic cleanup</label>
+          <div class="small muted" style="margin-top:4px">${i.keep ? "This incident's video stays until someone turns Keep off." : `Without Keep, video in the export folder is removed ${S.status?.retentionDays || 90} days after export. The summary and snapshots stay. Copies on other drives are never touched.`}</div></div>
+        <div class="err" id="exErr"></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary big" id="doExport">${pending.length ? "Export now" : "Copy now"}</button><button class="btn ghost" id="back">Back</button></div>
+      </div>
       <div id="exResult"></div>
     </div>`;
+
+  // drive list keeps itself up to date (no Refresh button): checks every few seconds
+  const fillDests = () => {
+    const sel = $("#copyTo"); if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">Don't copy</option>${dests.map((d) => `<option value="${esc(d.path)}">${esc(d.label)} · ${fmtBytes(d.free)} free</option>`).join("")}`;
+    if (dests.some((d) => d.path === cur)) sel.value = cur;
+  };
+  fillDests();
+  const pollDests = async () => {
+    if (!$("#copyTo") || S.view !== "exportView") return;
+    dests = await api("GET", "/api/destinations").catch(() => dests); fillDests();
+    pollDests.t = setTimeout(pollDests, 3000);
+  };
+  clearTimeout(pollDests.t); pollDests.t = setTimeout(pollDests, 3000);
+  S.view = "exportView";
+
   $("#back").onclick = () => go("results");
-  $("#refreshDests").onclick = () => exportView();
+  $("#openWhere").onclick = () => api("POST", i.folder ? `/api/incidents/${i.id}/open` : "/api/open-exports").catch((e) => toast(e.message));
   $("#keep").onchange = async (e) => {
     try { S.incident = await api("POST", `/api/incidents/${i.id}/keep`, { keep: e.target.checked }); toast(e.target.checked ? "Keep is on" : "Keep is off"); }
     catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
   };
+
+  // show progress for a running (or just finished) export of this incident
+  let copyLabel = "";
+  const showJob = (j) => {
+    job = j;
+    $("#exSetup").hidden = true;
+    $("#exIntro").innerHTML = j.done ? "" : `This keeps running in the background. You can go back to the lookup or open another one and check on it anytime under <b>Exports</b> at the top.`;
+    $("#exOverall").innerHTML = exportOverall(j);
+    $("#exRows").innerHTML = exportRows(S.incident, j, null, copyLabel || (j.items.some((it) => it.key === "copy") ? "the other drive" : ""));
+    if (!j.done) {
+      $("#exResult").innerHTML = `<div class="row" style="margin-top:16px"><button class="btn" id="bgBack">Back to the lookup</button><button class="btn ghost" data-go="exports">See all exports</button></div>`;
+      $("#bgBack").onclick = () => go("results");
+      return;
+    }
+    const r = j.result || {};
+    $("#exResult").innerHTML = `<div class="banner ${j.error ? "" : "info"}" style="margin-top:18px;display:block">
+      ${j.error ? `<b>The export stopped:</b> ${esc(j.error)}` : `<b>Export finished.</b> ${r.files?.length || 0} file${r.files?.length === 1 ? "" : "s"} saved to<br><span class="small" style="word-break:break-all">${esc(r.folder || "")}</span>
+      ${r.copiedTo ? `<br>Copied to <span class="small">${esc(r.copiedTo)}</span>` : ""}
+      ${r.warnings?.length ? `<div style="margin-top:8px;color:var(--danger)">${r.warnings.map(esc).join("<br>")}</div>` : ""}`}
+      <div class="row" style="margin-top:12px">${j.error ? "" : `<button class="btn" id="openF">Open folder</button>`}<button class="btn" id="more">Back to the lookup</button><button class="btn" data-go="home">Done</button></div></div>`;
+    $("#openF")?.addEventListener("click", () => api("POST", `/api/incidents/${i.id}/open`).catch((e) => toast(e.message)));
+    $("#more").onclick = () => go("results");
+  };
+  S.onExports = async (rows) => {
+    const row = rows.find((r) => r.incident.id === i.id);
+    if (!row?.job) return;
+    if (row.job.done && !job?.done) S.incident = row.incident; // pick up exported state / folder
+    showJob(row.job);
+  };
+  // a running export of this incident: show it straight away
+  if (job && !job.done) { showJob(job); watchExports(); }
+
   $("#doExport").onclick = async () => {
     const btn = $("#doExport");
     if (!pending.length && !$("#copyTo").value) return ($("#exErr").textContent = "Choose a drive to copy to");
-    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Exporting…`;
-    $("#exErr").textContent = "";
+    btn.disabled = true; $("#exErr").textContent = "";
+    copyLabel = $("#copyTo").value ? destLabel($("#copyTo").value) : "";
     try {
-      const r = await api("POST", `/api/incidents/${i.id}/export`, { copyTo: $("#copyTo").value });
-      S.incident = await api("GET", `/api/incidents/${i.id}`);
-      $("#exResult").innerHTML = `<div class="banner info" style="margin-top:18px;display:block">
-        <b>Export finished.</b> ${r.files?.length || 0} file${r.files?.length === 1 ? "" : "s"} saved to<br><span class="small" style="word-break:break-all">${esc(r.folder)}</span>
-        ${r.copiedTo ? `<br>Copied to <span class="small">${esc(r.copiedTo)}</span>` : ""}
-        ${r.warnings?.length ? `<div style="margin-top:8px;color:var(--danger)">${r.warnings.map(esc).join("<br>")}</div>` : ""}
-        <div class="row" style="margin-top:12px"><button class="btn" id="openF">Open folder</button><button class="btn" id="more">Back to incident</button><button class="btn" data-go="home">Done</button></div></div>`;
-      btn.innerHTML = "Exported";
-      $("#openF").onclick = () => api("POST", `/api/incidents/${i.id}/open`).catch((e) => toast(e.message));
-      $("#more").onclick = () => go("results");
+      showJob(await api("POST", `/api/incidents/${i.id}/export`, { copyTo: $("#copyTo").value }));
+      watchExports();
     } catch (err) {
       $("#exErr").textContent = err.message;
       btn.disabled = false; btn.textContent = "Try again";
     }
   };
+}
+
+// ---- Exports page: running exports with progress, then earlier ones ----
+async function exports() {
+  S.view = "exports";
+  view.innerHTML = `<h1>Exports</h1><p class="muted">Exports keep running in the background while you use the rest of the app.</p><div id="exList"><div class="empty"><span class="spin"></span></div></div>`;
+  const draw = (rows) => {
+    const box = $("#exList"); if (!box) return;
+    if (!rows.length) { box.innerHTML = `<div class="card empty">Nothing exported yet.</div>`; return; }
+    box.innerHTML = rows.map(({ incident: inc, job }) => {
+      const running = job && !job.done;
+      const files = inc.moments.reduce((n, m) => n + (m.files?.length || 0), 0);
+      return `<div class="card exportcard">
+        <div class="row" style="justify-content:space-between;gap:10px">
+          <div><b style="font-size:17px">${esc(inc.reason)}</b> <span class="badge ${inc.level === "official" ? "danger" : inc.level === "happened" ? "warn" : "gray"}">${LEVELS[inc.level]?.[0] || ""}</span>
+            <div class="small muted">Looked up by ${esc(inc.name)} · ${running ? "started " + fmtTime(job.started, false) : inc.lastExport ? "exported " + fmtShortDate(inc.lastExport) + ", " + fmtTime(inc.lastExport, false) : ""} · ${inc.moments.length} moment${inc.moments.length === 1 ? "" : "s"}${files ? ` · ${files} file${files === 1 ? "" : "s"}` : ""}${inc.keep ? " · Keep on" : ""}${inc.videoRemoved ? " · video cleaned up" : ""}</div></div>
+          <div class="row" style="gap:6px">${inc.folder ? `<button class="btn sm" data-openfolder="${inc.id}">Open folder</button>` : ""}<button class="btn sm ghost" data-reopen="${inc.id}">Open lookup</button></div>
+        </div>
+        ${job ? `<div style="margin-top:12px">${exportOverall(job)}</div>` : ""}
+        ${running ? exportRows(inc, job, null) : ""}
+      </div>`;
+    }).join("");
+  };
+  S.onExports = draw;
+  view.onclick = (e) => {
+    const f = e.target.closest("[data-openfolder]");
+    if (f) return api("POST", `/api/incidents/${f.dataset.openfolder}/open`).catch((er) => toast(er.message));
+    const r = e.target.closest("[data-reopen]");
+    if (r) return reopenForm(S.exports.find((x) => x.incident.id === r.dataset.reopen).incident);
+  };
+  watchExports();
 }
 
 // ---- Recent lookups ----
@@ -828,7 +1013,7 @@ async function recent() {
     if (i.videoRemoved) return `<span class="badge gray">Video removed</span>`;
     if (!i.folder) return `<span class="badge gray">Not exported</span>`;
     if (i.keep) return `<span class="badge">Kept</span>`;
-    return `<span class="small muted">Video removed ${fmtShortDate(i.deleteAfter)}</span>`;
+    return `<span class="small muted">Exported · video kept until ${fmtShortDate(i.deleteAfter)}</span>`;
   };
   view.innerHTML = `<div class="row" style="margin-bottom:16px"><h1 style="margin:0">Recent lookups</h1><span class="spacer"></span>
       <button class="btn" id="openExports">Open exports folder</button><button class="btn primary" data-go="start">Start a lookup</button></div>
@@ -908,10 +1093,25 @@ async function settings() {
         <label class="level"><input type="radio" name="mode" value="demo" ${s.mode !== "blueiris" ? "checked" : ""}><b>Demo</b><span>Made-up cameras for practice</span></label>
       </div></div>
     <div id="biFields">
+      <details class="bihelp" ${s.mode === "blueiris" ? "" : "open"}>
+        <summary>How to set this up in Blue Iris (one time)</summary>
+        <ol>
+          <li>Open Blue Iris and click the <b>gear</b> (Settings).</li>
+          <li><b>Web server</b> tab: turn it on, and note the port (often 81). Remote access isn't needed; this app runs on this PC.</li>
+          <li><b>Users</b> tab: add a new user, for example <b>vsl</b> (short for Video Security Lookup).
+            <ul>
+              <li>A password is optional. If you leave it empty, tick <b>No password</b> below.</li>
+              <li>Don't make it an administrator; it only needs to view cameras and clips.</li>
+              <li>Let it see all cameras.</li>
+            </ul></li>
+          <li>Come back here, fill in the boxes below, press <b>Test connection</b>, then <b>Save settings</b>.</li>
+        </ol>
+      </details>
       <div class="field"><label class="f" for="biUrl">Blue Iris web address</label><input type="text" id="biUrl" value="${esc(s.blueIrisUrl)}" placeholder="http://127.0.0.1:81"></div>
       <div class="row" style="align-items:flex-start">
-        <div class="field" style="flex:1;min-width:200px"><label class="f" for="biUser">Blue Iris user</label><input type="text" id="biUser" value="${esc(s.blueIrisUser)}" autocomplete="off"></div>
-        <div class="field" style="flex:1;min-width:200px"><label class="f" for="biPass">Password</label><input type="password" id="biPass" placeholder="${hasPassword ? "Saved (leave blank to keep)" : ""}" autocomplete="new-password"></div>
+        <div class="field" style="flex:1;min-width:200px"><label class="f" for="biUser">Blue Iris user</label><input type="text" id="biUser" value="${esc(s.blueIrisUser)}" placeholder="vsl" autocomplete="off"></div>
+        <div class="field" style="flex:1;min-width:200px"><label class="f" for="biPass">Password <span class="muted">(optional)</span></label><input type="password" id="biPass" placeholder="${hasPassword ? "Saved (leave blank to keep)" : "Leave empty if the user has none"}" autocomplete="new-password">
+          <label class="checkline"><input type="checkbox" id="biNoPass" ${s.mode === "blueiris" && !hasPassword ? "checked" : ""}> No password</label></div>
       </div>
       <div class="row" style="margin-bottom:18px"><button class="btn" id="test">Test connection</button><span id="testRes" class="small"></span></div>
     </div>
@@ -934,7 +1134,9 @@ async function settings() {
   </div>`;
   const syncMode = () => ($("#biFields").style.display = $("input[name=mode]:checked").value === "blueiris" ? "" : "none");
   $$("input[name=mode]").forEach((r) => (r.onchange = syncMode)); syncMode();
-  const collect = () => ({ mode: $("input[name=mode]:checked").value, blueIrisUrl: $("#biUrl").value.trim(), blueIrisUser: $("#biUser").value.trim(), blueIrisPass: $("#biPass").value, exportRoot: $("#root").value.trim(), retentionDays: +$("#ret").value || 90, padBeforeSec: +$("#padB").value, padAfterSec: +$("#padA").value });
+  const syncPass = () => { $("#biPass").disabled = $("#biNoPass").checked; if ($("#biNoPass").checked) $("#biPass").value = ""; };
+  $("#biNoPass").onchange = syncPass; syncPass();
+  const collect = () => ({ mode: $("input[name=mode]:checked").value, blueIrisUrl: $("#biUrl").value.trim(), blueIrisUser: $("#biUser").value.trim(), blueIrisPass: $("#biNoPass").checked ? "" : $("#biPass").value, noPass: $("#biNoPass").checked, exportRoot: $("#root").value.trim(), retentionDays: +$("#ret").value || 90, padBeforeSec: +$("#padB").value, padAfterSec: +$("#padA").value });
   $("#test").onclick = async () => {
     $("#testRes").textContent = "Testing…";
     try { const r = await api("POST", "/api/settings/test", collect()); $("#testRes").innerHTML = `<span style="color:var(--accent)">Connected. ${r.cameras} cameras found.</span>`; }
@@ -950,3 +1152,5 @@ async function settings() {
 }
 
 go("home");
+
+watchExports(); // show the Exports badge if something is already running

@@ -84,6 +84,8 @@ func (a *App) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/incidents/{id}/notes", a.hAddNote)
 	mux.HandleFunc("DELETE /api/incidents/{id}/notes/{nid}", a.hDelNote)
 	mux.HandleFunc("POST /api/incidents/{id}/export", a.hExport)
+	mux.HandleFunc("GET /api/incidents/{id}/export", a.hExportProgress)
+	mux.HandleFunc("GET /api/exports", a.hExports)
 	mux.HandleFunc("POST /api/incidents/{id}/keep", a.hKeep)
 	mux.HandleFunc("POST /api/incidents/{id}/still-needed", a.hStillNeeded)
 	mux.HandleFunc("POST /api/incidents/{id}/open", a.hOpen)
@@ -424,14 +426,98 @@ func (a *App) hExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	defer cancel()
-	res, err := a.exportIncident(ctx, r.PathValue("id"), req.CopyTo)
-	if err != nil {
-		writeErr(w, 400, err)
+	id := r.PathValue("id")
+	in, ok := a.store.Get(id)
+	if !ok {
+		writeErr(w, 404, errors.New("incident not found"))
 		return
 	}
-	writeJSON(w, res)
+	a.jobsMu.Lock()
+	if j := a.jobs[id]; j != nil && !j.snapshot().Done {
+		a.jobsMu.Unlock()
+		writeErr(w, 409, errors.New("this incident is already exporting"))
+		return
+	}
+	job := newExportJob(&in, req.CopyTo)
+	job.Incident = id
+	if a.jobs == nil {
+		a.jobs = map[string]*exportJob{}
+	}
+	a.jobs[id] = job
+	a.jobsMu.Unlock()
+
+	// Runs in the background so the page can show progress; it keeps going if the page is closed.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		defer cancel()
+		res, err := a.exportIncident(ctx, id, req.CopyTo, job)
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		job.Done = true
+		if err != nil {
+			job.Error = err.Error()
+			return
+		}
+		job.Result = &res
+	}()
+	writeJSON(w, job.snapshot())
+}
+
+// hExports lists exports for the Exports page: ones running or finished since the app started
+// (with live progress), plus every incident exported before, newest first.
+func (a *App) hExports(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		Incident Incident `json:"incident"`
+		Job      *jobView `json:"job,omitempty"`
+	}
+	a.jobsMu.Lock()
+	jobs := map[string]jobView{}
+	for id, j := range a.jobs {
+		jobs[id] = j.snapshot()
+	}
+	a.jobsMu.Unlock()
+	var out []row
+	for _, in := range a.store.List() {
+		j, ok := jobs[in.ID]
+		if !ok && in.LastExport == 0 {
+			continue
+		}
+		rw := row{Incident: in}
+		if ok {
+			rw.Job = &j
+		}
+		out = append(out, rw)
+	}
+	sort.SliceStable(out, func(i, k int) bool {
+		ri, rk := out[i], out[k]
+		if (ri.Job != nil && !ri.Job.Done) != (rk.Job != nil && !rk.Job.Done) {
+			return ri.Job != nil && !ri.Job.Done // running first
+		}
+		ti, tk := ri.Incident.LastExport, rk.Incident.LastExport
+		if ri.Job != nil {
+			ti = max(ti, ri.Job.Started)
+		}
+		if rk.Job != nil {
+			tk = max(tk, rk.Job.Started)
+		}
+		return ti > tk
+	})
+	if out == nil {
+		out = []row{}
+	}
+	writeJSON(w, out)
+}
+
+// hExportProgress returns the incident's running (or last) export, or null if there is none.
+func (a *App) hExportProgress(w http.ResponseWriter, r *http.Request) {
+	a.jobsMu.Lock()
+	j := a.jobs[r.PathValue("id")]
+	a.jobsMu.Unlock()
+	if j == nil {
+		writeJSON(w, nil)
+		return
+	}
+	writeJSON(w, j.snapshot())
 }
 
 func (a *App) hKeep(w http.ResponseWriter, r *http.Request) {
@@ -507,9 +593,12 @@ func (a *App) hSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := a.settings()
-	if s.BlueIrisPass == "" {
+	if s.NoPass {
+		s.BlueIrisPass = "" // the Blue Iris user has no password
+	} else if s.BlueIrisPass == "" {
 		s.BlueIrisPass = old.BlueIrisPass // blank means "unchanged"
 	}
+	s.NoPass = false
 	if s.Mode != "blueiris" {
 		s.Mode = "demo"
 	}
@@ -543,7 +632,9 @@ func (a *App) hTestSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if s.BlueIrisPass == "" {
+	if s.NoPass {
+		s.BlueIrisPass = ""
+	} else if s.BlueIrisPass == "" {
 		s.BlueIrisPass = a.settings().BlueIrisPass
 	}
 	src := newBlueIrisSource(s.BlueIrisURL, s.BlueIrisUser, s.BlueIrisPass)

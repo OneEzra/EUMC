@@ -234,6 +234,11 @@ dialog.modal h2 { margin-bottom: 4px; }
 .wininfo { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 @media (max-width: 640px) { .wininfo { align-items: flex-start; } }
 #player { scroll-margin-top: 72px; }
+.bihelp { margin: 0 0 18px; padding: 12px 14px; border-radius: var(--radius); background: var(--card2); border: 1px solid var(--line); font-size: 14px; }
+.bihelp summary { cursor: pointer; font-weight: 600; }
+.bihelp ol { margin: 10px 0 0; padding-left: 20px; } .bihelp li { margin: 4px 0; } .bihelp ul { margin: 4px 0; padding-left: 18px; color: var(--muted); }
+.checkline { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 14px; cursor: pointer; }
+.checkline input { width: 16px; height: 16px; accent-color: var(--accent); }
 .linkbtn { background: none; border: 0; padding: 6px 4px; color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .linkbtn:hover { color: var(--text); }
 .capture .camline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
@@ -252,3 +257,28 @@ dialog.modal h2 { margin-bottom: 4px; }
 .rowsbar { margin: 4px 2px 10px; }
 .mside { width: 96px; }
 .mcam { margin-top: 4px; font-size: 12px; line-height: 1.3; color: var(--text); }
+.navbadge { display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .navbadge { color: #04342c; } }
+.exlist { list-style: none; padding: 0; margin: 4px 0 18px; }
+.exrow { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.exrow:last-child { border-bottom: 0; }
+.exthumb { position: relative; width: 112px; aspect-ratio: 16/9; border-radius: 6px; overflow: hidden; background: var(--track); }
+.exthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.exthumb .mkey { position: absolute; left: 4px; top: 4px; margin: 0; background: rgba(20, 18, 50, .75); color: #fff; }
+.exicon { width: 112px; aspect-ratio: 16/9; border-radius: 6px; background: var(--card2); border: 1px solid var(--line); display: grid; place-items: center; font-size: 26px; color: var(--muted); }
+.exdur { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.exprog { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.exprog .pbar { flex: 1; }
+.exprog span { min-width: 76px; text-align: right; }
+.pbar { height: 8px; border-radius: 999px; background: var(--track); overflow: hidden; }
+.pbar i { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width .4s ease; }
+.pbar.waiting i { background: transparent; }
+.pbar.failed i { background: var(--danger); }
+.pbar.busy i { background: repeating-linear-gradient(-45deg, var(--accent) 0 10px, var(--cover) 10px 20px); background-size: 28px 28px; animation: pbusy 1s linear infinite; }
+@keyframes pbusy { to { background-position: 28px 0; } }
+.exoverall { padding: 12px 14px; margin: 0 0 6px; border-radius: var(--radius); background: var(--card2); border: 1px solid var(--line); }
+.exoverall .pbar { height: 10px; margin-top: 8px; }
+.savedto { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--card2); border: 1px solid var(--line); border-radius: 8px; }
+.savedto > div { flex: 1; min-width: 0; }
+.exportcard { margin-bottom: 14px; }
+@media (max-width: 640px) { .exrow { grid-template-columns: 80px minmax(0, 1fr); } .exthumb, .exicon { width: 80px; } }
