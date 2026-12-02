@@ -45,13 +45,24 @@ settings or files.
      an administrator, and a password is optional (tick **No password** in this
      app's Settings if you leave it empty). Let it see all cameras.
 2. Download `VideoSecurityLookup.exe` from this repository's **Releases** page
-   (no GitHub login needed) and put it somewhere like
-   `C:\Program Files\Video Security Lookup\` or the desktop.
+   (no GitHub login needed) and put it in a folder the camera PC's user can
+   write to, such as `Documents\Video Security Lookup\`. (In-app updates
+   replace the .exe in place, which Windows blocks inside Program Files.)
 3. Run it. Your browser opens the app. Go to **Settings**, choose **Blue Iris**,
    enter the web address (e.g. `http://127.0.0.1:81`), the user and the password,
    press **Test connection**, then **Save**.
 4. In Settings, press **Set up weekly cleanup**.
 5. Make a desktop shortcut to the .exe.
+
+## Updates
+
+From version 0.2 the app checks this repository's Releases when it starts and once a week while running
+(and any time from **Settings → Check for updates**). When a newer version is there, the
+home page shows a banner with **Update now**. The app downloads the release zip,
+checks it against the SHA-256 GitHub publishes for that file, swaps the .exe in
+place and restarts. Settings, lookups and exports are untouched. It won't update
+while an export is running. Only public release information is read; nothing
+about the PC is sent.
 
 ## Trying it anywhere (demo mode)
 
@@ -68,9 +79,15 @@ go run . -demo
 Requires [Go](https://go.dev/dl/) 1.22 or newer.
 
 ```sh
-./build.sh        # -> dist/VideoSecurityLookup.exe (Windows)
+./build.sh        # -> dist/VideoSecurityLookup.exe and the release zip
 go run . -demo    # run locally in demo mode
+go test ./...     # run the tests
 ```
+
+To release: set `var version` in `main.go`, run `./build.sh`, then create a
+GitHub release tagged `v<version>` with
+`dist/VideoSecurityLookup-v<version>-windows.zip` attached (the update check
+looks for exactly that name).
 
 Command-line options: `-demo`, `-port 8765`, `-no-browser`,
 `-exports <folder>`, and `cleanup` (run cleanup once and exit; used by the
@@ -78,9 +95,8 @@ scheduled task).
 
 ## Status
 
-Version 0.1 (phase 1). The Blue Iris connection is written from the Blue Iris
+Version 0.2. The Blue Iris connection is written from the Blue Iris
 JSON API documentation and **still needs to be checked against a real
 install** (look for `verify` comments in `blueiris.go`).
 
-Planned: synced multi-camera view, password-protected zip for sharing,
-in-app update button.
+Planned: synced multi-camera view, password-protected zip for sharing.

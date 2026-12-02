@@ -282,3 +282,6 @@ dialog.modal h2 { margin-bottom: 4px; }
 .savedto > div { flex: 1; min-width: 0; }
 .exportcard { margin-bottom: 14px; }
 @media (max-width: 640px) { .exrow { grid-template-columns: 80px minmax(0, 1fr); } .exthumb, .exicon { width: 80px; } }
+.updbox { align-items: flex-start; }
+.updbox details { margin-top: 6px; font-size: 14px; } .updbox summary { cursor: pointer; }
+.updnotes { white-space: pre-wrap; margin-top: 6px; max-height: 220px; overflow: auto; font-size: 13px; }

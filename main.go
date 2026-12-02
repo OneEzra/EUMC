@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+var version = "0.2.0" // set the release number here; build.sh reads it
 
 //go:embed web
 var webFS embed.FS
@@ -83,6 +83,7 @@ func main() {
 	demo := flag.Bool("demo", false, "force demo mode (fake cameras)")
 	exports := flag.String("exports", "", "use this exports folder instead of the saved setting")
 	webDir := flag.String("webdir", "", "developers: serve the page files from this folder instead of the built-in copy")
+	afterUpdate := flag.Bool("after-update", false, "started by the in-app updater (waits for the old copy to close)")
 	flag.Parse()
 
 	s := loadSettings()
@@ -105,6 +106,14 @@ func main() {
 	url := fmt.Sprintf("http://127.0.0.1:%d/", *port)
 	// Listen on loopback only: no other device on the network can reach this page.
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	if *afterUpdate {
+		// The old version is closing; wait for it to let go of the port.
+		for i := 0; err != nil && i < 40; i++ {
+			time.Sleep(500 * time.Millisecond)
+			ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+		}
+		*noBrowser = true // the page that started the update reloads itself
+	}
 	if err != nil {
 		// Probably already running: just bring up the page.
 		fmt.Println("Video Security Lookup seems to be running already; opening", url)
@@ -114,9 +123,11 @@ func main() {
 		return
 	}
 
+	removeOldExe()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		checkUpdate(ctx, false)
 		checkClock(ctx)
 		if n, err := app.runCleanup(ctx); n > 0 || err != nil {
 			log.Printf("startup cleanup: %d incident(s) cleaned, err=%v", n, err)

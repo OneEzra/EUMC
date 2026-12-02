@@ -104,6 +104,39 @@ function statusChips(st) {
 }
 
 // ---- Home ----
+// ---- Updates ----
+// A short "new version" box: used as the home page banner and in Settings.
+function updateBox(u, inSettings) {
+  if (!u) return "";
+  if (!u.available) {
+    if (!inSettings) return "";
+    return `<p class="small ${u.error ? "err" : "muted"}">${u.error ? esc(u.error) : `You have the newest version (${esc(u.current)}).`}${u.checked ? ` Checked ${fmtTime(u.checked, false)}.` : ""}</p>`;
+  }
+  return `<div class="banner info updbox">
+    <div style="flex:1;min-width:240px"><b>A new version is available: ${esc(u.latest)}</b> <span class="small">(you have ${esc(u.current)}${u.published ? `; released ${esc(u.published)}` : ""})</span>
+      ${u.notes ? `<details><summary>What's new</summary><div class="updnotes">${esc(u.notes)}</div></details>` : ""}</div>
+    ${u.canInstall ? `<button class="btn primary" data-update>Update now</button>` : `<span class="small">Updates install on the Windows camera PC.</span>`}
+  </div>`;
+}
+// Installs the update, then waits for the new version to answer and reloads the page.
+async function doUpdate(btn) {
+  if (!confirm("Update Video Security Lookup now? The app restarts and this page reloads in a few seconds.")) return;
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Updating…`;
+  const was = S.status?.version;
+  try { await api("POST", "/api/update/install"); }
+  catch (e) { btn.disabled = false; btn.textContent = "Update now"; return toast(e.message); }
+  toast("Installing the new version. The page will reload by itself.");
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const st = await fetch("/api/status", { cache: "no-store" }).then((r) => r.json());
+      if (st.version && st.version !== was) return location.reload();
+    } catch { /* the app is restarting */ }
+  }
+  toast("The new version is taking a while to start. Close this window and open the app again.");
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-update]"); if (b) doUpdate(b); });
+
 async function home() {
   view.innerHTML = `<div class="empty"><span class="spin"></span></div>`;
   const st = await loadStatus();
@@ -115,6 +148,7 @@ async function home() {
   const soon = st?.deletingSoon || [];
   if (soon.length) banners.push(`<div class="banner info">${soon.length} exported incident${soon.length > 1 ? "s" : ""} will have video removed in the next 2 weeks (${soon.map((s) => esc(s.reason) + " on " + fmtShortDate(s.deleteAfter)).join(", ")}). Turn on Keep in Recent lookups if still needed.</div>`);
   view.innerHTML = `
+    <div id="updBanner"></div>
     ${banners.join("")}
     <div class="hero">
       <div class="card">
@@ -122,7 +156,7 @@ async function home() {
         <p class="muted">Pick a day and time, look through the cameras, mark the moments that matter, and save them as video files.</p>
         <ol class="steps">
           <li>Tell us who you are and why you're looking</li>
-          <li>Choose a day, a time and how wide to look</li>
+          <li>Choose the day and about what time</li>
           <li>Scrub through cameras and mark the key moments</li>
           <li>Export the moments to a folder or thumb drive</li>
         </ol>
@@ -146,6 +180,7 @@ async function home() {
     if (b.dataset.act === "still") { await api("POST", `/api/incidents/${b.dataset.id}/still-needed`); toast("Kept for another 90 days"); home(); }
     if (b.dataset.act === "release") { await api("POST", `/api/incidents/${b.dataset.id}/keep`, { keep: false }); toast("Released. Normal 90-day cleanup applies"); home(); }
   };
+  api("GET", "/api/update").then((u) => { const b = $("#updBanner"); if (b) b.innerHTML = updateBox(u, false); }).catch(() => {});
   try {
     const list = (homeList = (await api("GET", "/api/incidents")).slice(0, 4));
     $("#homeRecent").innerHTML = list.length ? list.map((i) => `<button class="lookcard" data-reopen="${i.id}" aria-label="Open ${esc(i.reason)}">
@@ -1130,6 +1165,11 @@ async function settings() {
     <p class="small muted">Removes video from exports older than the limit above, every Thursday at 2:00 AM, even if nobody opens the app. Summaries and snapshots stay. Kept incidents are skipped.</p>
     <div class="row">${st?.os === "windows" ? `<button class="btn" id="installTask">${st.cleanupTask ? "Re-create" : "Set up"} weekly cleanup</button><span class="small">${st.cleanupTask ? "✓ Set up" : "Not set up yet"}</span>` : `<span class="small muted">The scheduled task is set up on the Windows camera PC.</span>`}
       <button class="btn ghost" id="runNow">Run cleanup now</button></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:28px 0">
+    <h2>Updates</h2>
+    <p class="small muted">The app checks GitHub for a newer version when it starts and once a week, or right away with the button below. Updating keeps your settings, lookups and exports.</p>
+    <div id="updArea"><p class="small muted">Checking…</p></div>
+    <div class="row"><button class="btn" id="updCheck">Check for updates</button></div>
     <p class="tiny muted" style="margin-top:28px">Video Security Lookup ${esc(st?.version || "")}</p>
   </div>`;
   const syncMode = () => ($("#biFields").style.display = $("input[name=mode]:checked").value === "blueiris" ? "" : "none");
@@ -1148,6 +1188,13 @@ async function settings() {
   };
   const it = $("#installTask");
   if (it) it.onclick = async () => { try { await api("POST", "/api/cleanup/install"); toast("Weekly cleanup set up"); settings(); } catch (e) { toast(e.message); } };
+  const showUpd = (u) => { if ($("#updArea")) $("#updArea").innerHTML = updateBox(u, true); };
+  api("GET", "/api/update").then(showUpd).catch((e) => showUpd({ error: e.message }));
+  $("#updCheck").onclick = async () => {
+    $("#updCheck").disabled = true; $("#updArea").innerHTML = `<p class="small muted"><span class="spin"></span> Checking…</p>`;
+    try { showUpd(await api("GET", "/api/update?force=1")); } catch (e) { showUpd({ error: e.message }); }
+    $("#updCheck").disabled = false;
+  };
   $("#runNow").onclick = async () => { const r = await api("POST", "/api/cleanup/run"); toast(r.error ? r.error : `Cleanup done: ${r.cleaned} incident${r.cleaned === 1 ? "" : "s"} cleaned`); };
 }
 
