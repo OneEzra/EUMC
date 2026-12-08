@@ -165,6 +165,15 @@ func (b *blueIrisSource) clips(ctx context.Context, cam string, from, to time.Ti
 	err := b.call(ctx, map[string]any{
 		"cmd": "cliplist", "camera": cam, "startdate": from.Unix(), "enddate": to.Unix(), "tiles": false,
 	}, &list)
+	// Blue Iris also lists its own exports (MP4s in its Clipboard folder) as clips of the camera.
+	// Only the .bvr recordings are real footage; exporting from an export fails.
+	recordings := list[:0]
+	for _, c := range list {
+		if strings.HasSuffix(strings.ToLower(c.Path), ".bvr") {
+			recordings = append(recordings, c)
+		}
+	}
+	list = recordings
 	sort.Slice(list, func(i, j int) bool { return list[i].Date < list[j].Date })
 	return list, err
 }
@@ -411,6 +420,10 @@ func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string, seen m
 		src := str(e, "path")
 		return src != "" && strings.Contains(src, strings.Trim(clipPath, "@/"))
 	}
+	// Blue Iris drops a finished export from its list instead of marking it done, so an export
+	// that was listed and then disappears has finished. The queue reply already names the file.
+	startedURI := str(started, "uri")
+	startedAt := time.Now()
 	lastLogged := ""
 	for {
 		var raw json.RawMessage
@@ -425,12 +438,17 @@ func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string, seen m
 		if err := json.Unmarshal(raw, &list); err != nil {
 			return "", fmt.Errorf("unexpected export list from Blue Iris: %s", short(raw))
 		}
+		present := false
 		for _, e := range list {
 			if !ours(e) {
 				continue
 			}
+			present = true
 			status := strings.ToLower(str(e, "status"))
 			uri := str(e, "uri")
+			if uri != "" {
+				startedURI = uri
+			}
 			p, hasPct := exportPct(e)
 			if sig := fmt.Sprint(status, "|", e["progress"], "|", e["pct"], "|", e["percent"], "|", e["size"], "|", uri); !found || sig != lastSig {
 				found, lastSig, lastChange = true, sig, time.Now()
@@ -449,6 +467,13 @@ func (b *blueIrisSource) waitExport(ctx context.Context, clipPath string, seen m
 				(status == "" && hasPct && p >= 100)):
 				return uri, nil
 			}
+		}
+		// Gone from the list after being seen, or never listed at all once Blue Iris has had
+		// time to finish a short clip: treat it as finished. If it actually failed, the
+		// download of startedURI fails and reports that instead.
+		if !present && startedURI != "" && (found || time.Since(startedAt) > 15*time.Second) {
+			log.Printf("blue iris: export left the list; treating it as finished: %s", startedURI)
+			return startedURI, nil
 		}
 		idle := time.Since(lastChange)
 		if !found && idle > appearLimit {
@@ -470,7 +495,12 @@ func (b *blueIrisSource) download(ctx context.Context, uri, dest string) error {
 	if err != nil {
 		return err
 	}
-	u := fmt.Sprintf("%s/clips/%s?session=%s", b.base, strings.TrimPrefix(uri, "/"), url.QueryEscape(sid))
+	// Blue Iris names exports with a Windows path ("Clipboard\Cam2....mp4"); turn it into a URL path.
+	parts := strings.Split(strings.Trim(strings.ReplaceAll(uri, `\`, "/"), "/"), "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	u := fmt.Sprintf("%s/clips/%s?session=%s", b.base, strings.Join(parts, "/"), url.QueryEscape(sid))
 	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 	res, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
 	if err != nil {

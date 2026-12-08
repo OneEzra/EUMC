@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var version = "0.2.1" // set the release number here; build.sh reads it
+var version = "0.2.2" // set the release number here; build.sh reads it
 
 //go:embed web
 var webFS embed.FS
