@@ -165,6 +165,15 @@ func (b *blueIrisSource) clips(ctx context.Context, cam string, from, to time.Ti
 	err := b.call(ctx, map[string]any{
 		"cmd": "cliplist", "camera": cam, "startdate": from.Unix(), "enddate": to.Unix(), "tiles": false,
 	}, &list)
+	// Blue Iris also lists its own exports (MP4s in its Clipboard folder) as clips of the camera.
+	// Only the .bvr recordings are real footage; exporting from an export fails.
+	recordings := list[:0]
+	for _, c := range list {
+		if strings.HasSuffix(strings.ToLower(c.Path), ".bvr") {
+			recordings = append(recordings, c)
+		}
+	}
+	list = recordings
 	sort.Slice(list, func(i, j int) bool { return list[i].Date < list[j].Date })
 	return list, err
 }
